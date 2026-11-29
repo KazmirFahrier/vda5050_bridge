@@ -11,6 +11,10 @@ if pgrep -x Xvfb >/dev/null; then
   echo "desktop already running: http://localhost:6080/vnc.html?autoconnect=1&resize=scale"
   exit 0
 fi
+# A lock left by a display that was killed (a restarted container keeps /tmp)
+# would stop the new one from starting.
+rm -f /tmp/.X1-lock /tmp/.X11-unix/X1
+pkill -x x11vnc 2>/dev/null; pkill -f websockify 2>/dev/null; pkill -x fluxbox 2>/dev/null
 Xvfb :1 -screen 0 "${SCREEN:-1600x900x24}" >/tmp/xvfb.log 2>&1 &
 sleep 1
 fluxbox >/tmp/fluxbox.log 2>&1 &

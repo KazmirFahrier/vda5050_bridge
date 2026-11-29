@@ -12,6 +12,7 @@
 #   docker/sim.sh nav2         the adapter driving Nav2 with the loopback simulator
 #   docker/sim.sh gazebo       the same in Gazebo, with lidar and AMCL
 #   docker/sim.sh view         Nav2 and Gazebo with RViz, to watch in a browser
+#   docker/sim.sh order        send the robot of `view` a VDA 5050 order to drive
 #   docker/sim.sh shell        a shell in the container
 #   docker/sim.sh down         stop and remove the container
 set -euo pipefail
@@ -59,9 +60,22 @@ case "${1:-}" in
     inside "SIMULATOR=gazebo bash $SRC/vda5050_nav2_adapter/test/nav2_simulation_test.sh"
     ;;
   view)
-    inside "desktop"
+    inside "bash $SRC/docker/desktop.sh"
+    # A broker and the adapter, so that orders can be sent to the robot.
+    inside "pgrep -x mosquitto >/dev/null || (mosquitto -p 1883 >/tmp/broker.log 2>&1 &)"
+    docker exec -d "$NAME" bash -c "source /opt/ros/jazzy/setup.bash; source /ws/install/setup.bash; \
+      sleep 20; ros2 launch vda5050_nav2_adapter adapter.launch.py >/tmp/adapter.log 2>&1"
+    # AMCL has to be told where the robot stands (it is spawned at -2.0, -0.5),
+    # and soon: Nav2 gives up if it is not localised within a minute.
+    docker exec -d "$NAME" bash -c "source /opt/ros/jazzy/setup.bash; \
+      for i in \$(seq 1 12); do sleep 10; timeout 8 ros2 topic pub --once /initialpose \
+      geometry_msgs/msg/PoseWithCovarianceStamped \
+      '{header: {frame_id: map}, pose: {pose: {position: {x: -2.0, y: -0.5}, orientation: {w: 1.0}}}}'; done"
     echo "starting Nav2 with Gazebo and RViz; stop with Ctrl-C"
     inside "ros2 launch nav2_bringup tb3_simulation_launch.py headless:=${HEADLESS:-True} use_rviz:=True"
+    ;;
+  order)
+    inside "bash $SRC/docker/demo_order.sh"
     ;;
   shell)
     docker exec -it "$NAME" bash
@@ -70,7 +84,7 @@ case "${1:-}" in
     docker rm -f "$NAME"
     ;;
   *)
-    sed -n '5,17p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '5,18p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac

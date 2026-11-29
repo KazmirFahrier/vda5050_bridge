@@ -19,12 +19,15 @@ Then any of:
 | `docker/sim.sh nav2` | The adapter driving real Nav2, robot simulated by Nav2's loopback simulator |
 | `docker/sim.sh gazebo` | The same in Gazebo: lidar, AMCL, obstacles |
 | `docker/sim.sh view` | Nav2 and Gazebo with RViz on the browser desktop, to watch and click goals |
+| `docker/sim.sh order` | While `view` runs: sends the robot a VDA 5050 order (A to C to D, between the pillars) |
 | `docker/sim.sh shell` | A shell in the container |
 | `docker/sim.sh down` | Stops and removes the container |
 
 The desktop is at <http://localhost:6080/vnc.html?autoconnect=1&resize=scale>
-once `view` has started it (or `desktop` in a shell). `HEADLESS=False
-docker/sim.sh view` also opens the Gazebo window.
+once `view` has started it. `view` also starts a broker and the adapter and
+tells AMCL where the robot stands, so after about two minutes the robot
+accepts orders. `HEADLESS=False docker/sim.sh view` also opens the Gazebo
+window.
 
 Notes:
 

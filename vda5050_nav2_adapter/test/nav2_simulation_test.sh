@@ -82,6 +82,11 @@ cleanup() {
   # Stragglers. The patterns must not match this script's own name.
   pkill -f component_container 2>/dev/null
   pkill -f loopback_simulator 2>/dev/null
+  # The loopback launch starts these as processes of their own. Left behind,
+  # they would answer to the same names as those of the next run.
+  pkill -f "nav2_map_server/map_server" 2>/dev/null
+  pkill -f "nav2_lifecycle_manager/lifecycle_manager" 2>/dev/null
+  pkill -f "robot_state_publisher/robot_state_publisher" 2>/dev/null
   pkill -f "gz sim" 2>/dev/null
   pkill -f parameter_bridge 2>/dev/null
   pkill -f Xvfb 2>/dev/null
