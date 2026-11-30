@@ -39,8 +39,10 @@ What has **not** been done, and cannot be from a CI machine:
   control is played by a script; the fleet manager in this repository has only
   met this repository's own vehicle side. The evidence of interoperability is
   schema conformance, not a session with a commercial product.
-- The fleet manager has not driven the Nav2 adapter. Its vehicles in all
-  tests are the protocol core with a simulated point for a body.
+- The fleet manager has driven the Nav2 adapter in one small setting only:
+  two TurtleBot3s in one Gazebo world, on a roadmap of eight nodes. In all
+  its other tests the vehicles are the protocol core with a simulated point
+  for a body.
 
 Known gaps and deviations:
 
@@ -69,7 +71,7 @@ Details: [docs/testing.md](docs/testing.md).
 vda5050_bridge/
 ├── README.md
 ├── LICENSE                         Apache-2.0
-├── .github/workflows/ci.yml        CI: 9 jobs (builds, tests, linters, schemas, coverage, fuzzing, Nav2, Gazebo, fleet)
+├── .github/workflows/ci.yml        CI: 10 jobs (builds, tests, linters, schemas, coverage, fuzzing, Nav2, Gazebo, fleet, fleet with Nav2)
 ├── docs/
 │   ├── vda5050_primer.md           The protocol, explained from scratch
 │   ├── architecture.md             How the code is structured and why
@@ -119,7 +121,8 @@ vda5050_bridge/
 │   ├── src/fleet_manager_main.cpp  The fleet manager program
 │   ├── src/sim_vehicle_main.cpp    A VDA 5050 vehicle without a robot
 │   ├── config/demo_roadmap.json
-│   └── test/fleet_system_test.py   Fleet manager, broker and four vehicles
+│   ├── test/fleet_system_test.py   Fleet manager, broker and four vehicles
+│   └── test/fleet_nav2_test.py     Fleet manager driving two Nav2 robots in Gazebo
 ├── fault_msgs/                     Messages and services
 ├── fault_manager/                  ament_cmake package: the fault manager node
 │   ├── include/fault_manager/

@@ -425,8 +425,18 @@ whole system there is not.
 **What is its biggest weakness?**
 A vehicle that is online but cannot be placed. It holds nothing, and after
 ten seconds the fleet works past it (ADR-033). Second: it has never driven
-a real robot, not even the Nav2 adapter next to it in the repository. Third:
-no memory across a restart.
+a real robot; with the Nav2 adapter it has run two simulated TurtleBots on
+eight nodes and nothing bigger. Third: no memory across a restart.
+
+**Did the two halves ever run together?**
+Yes, in one test: the fleet manager, two adapters, two Nav2 stacks, one
+Gazebo world. Ten tasks in which the robots change places. It worked the
+first time it was started, which I credit to both sides having been tested
+against the same protocol core. What I had to learn there: Nav2 stops up to
+25 cm from a goal, so "at the node" needs a tolerance, and that tolerance
+goes into the clearance twice. And Nav2 does not drive along my roadmap's
+edges; it plans its own path between two nodes. In open lanes that is the
+same thing. Around an obstacle it is not.
 
 **Is this a safety system?**
 No. It is traffic control in software, based on positions the vehicles
@@ -446,7 +456,7 @@ State these before you are asked.
 - It has never run on a physical robot or against a real fleet manager. A
   script plays master control.
 - The fleet manager has only ever met this repository's own vehicle side,
-  with a point for a robot. It has not driven the Nav2 adapter. It is not a
+  apart from one test with two simulated Nav2 robots. It is not a
   safety function, forgets queued tasks on restart, assumes one vehicle size
   and straight edges, and its planner can miss routes that exist. Its
   first-stage heuristics grew from failing cases and are the least principled

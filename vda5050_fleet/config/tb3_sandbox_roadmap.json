@@ -1,0 +1,117 @@
+{
+  "mapId": "map",
+  "nodes": [
+    {
+      "id": "S1",
+      "x": -1.65,
+      "y": -0.55
+    },
+    {
+      "id": "N1",
+      "x": -1.65,
+      "y": 0.55
+    },
+    {
+      "id": "S2",
+      "x": -0.55,
+      "y": -0.55
+    },
+    {
+      "id": "N2",
+      "x": -0.55,
+      "y": 0.55
+    },
+    {
+      "id": "S3",
+      "x": 0.55,
+      "y": -0.55
+    },
+    {
+      "id": "N3",
+      "x": 0.55,
+      "y": 0.55
+    },
+    {
+      "id": "S4",
+      "x": 1.65,
+      "y": -0.55
+    },
+    {
+      "id": "N4",
+      "x": 1.65,
+      "y": 0.55
+    }
+  ],
+  "edges": [
+    {
+      "id": "S1-S2",
+      "from": "S1",
+      "to": "S2",
+      "bidirectional": true,
+      "maxSpeed": 0.2
+    },
+    {
+      "id": "N1-N2",
+      "from": "N1",
+      "to": "N2",
+      "bidirectional": true,
+      "maxSpeed": 0.2
+    },
+    {
+      "id": "S2-S3",
+      "from": "S2",
+      "to": "S3",
+      "bidirectional": true,
+      "maxSpeed": 0.2
+    },
+    {
+      "id": "N2-N3",
+      "from": "N2",
+      "to": "N3",
+      "bidirectional": true,
+      "maxSpeed": 0.2
+    },
+    {
+      "id": "S3-S4",
+      "from": "S3",
+      "to": "S4",
+      "bidirectional": true,
+      "maxSpeed": 0.2
+    },
+    {
+      "id": "N3-N4",
+      "from": "N3",
+      "to": "N4",
+      "bidirectional": true,
+      "maxSpeed": 0.2
+    },
+    {
+      "id": "S1-N1",
+      "from": "S1",
+      "to": "N1",
+      "bidirectional": true,
+      "maxSpeed": 0.2
+    },
+    {
+      "id": "S2-N2",
+      "from": "S2",
+      "to": "N2",
+      "bidirectional": true,
+      "maxSpeed": 0.2
+    },
+    {
+      "id": "S3-N3",
+      "from": "S3",
+      "to": "N3",
+      "bidirectional": true,
+      "maxSpeed": 0.2
+    },
+    {
+      "id": "S4-N4",
+      "from": "S4",
+      "to": "N4",
+      "bidirectional": true,
+      "maxSpeed": 0.2
+    }
+  ]
+}

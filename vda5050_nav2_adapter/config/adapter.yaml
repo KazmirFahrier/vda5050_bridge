@@ -1,5 +1,6 @@
 # Example parameters for the VDA 5050 adapter.
-vda5050_adapter:
+# "/**" so that the file also applies to an adapter running in a namespace.
+/**:
   ros__parameters:
     # Identity on the VDA 5050 network. Topics become
     #   <interface_name>/v<major>/<manufacturer>/<serial_number>/<topic>

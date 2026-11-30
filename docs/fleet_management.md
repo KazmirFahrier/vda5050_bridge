@@ -20,7 +20,8 @@ Contents: [The problem](#the-problem) ·
 [The two rules](#the-two-rules) · [The planner](#the-planner) ·
 [From plan to orders](#from-plan-to-orders) ·
 [When things go wrong](#when-things-go-wrong) ·
-[Running it](#running-it) · [Interface](#interface) · [Limits](#limits) ·
+[Running it](#running-it) · [With Nav2 robots](#with-nav2-robots) ·
+[Interface](#interface) · [Limits](#limits) ·
 [Evidence](#evidence)
 
 ## The problem
@@ -277,8 +278,8 @@ parking places:
 
 `sim_vehicle` is the complete vehicle side of `vda5050_core`, the same code
 the Nav2 adapter runs, with a point moving in a straight line in place of a
-robot. A real robot running `vda5050_nav2_adapter` connects in the same way;
-this combination has not been tested (see [Limits](#limits)).
+robot. A robot running `vda5050_nav2_adapter` connects in the same way; see
+[With Nav2 robots](#with-nav2-robots).
 
 Under colcon both programs are installed in `lib/vda5050_fleet`.
 
@@ -288,6 +289,62 @@ variable `FLEET_MQTT_PASSWORD`), `interface`, `version`, `api`,
 `vehicle-radius`, `safety-margin`, `attach-tolerance`, `release-ahead`,
 `horizon`, `state-timeout`, `discovery-grace`, `default-speed`,
 `status-interval`.
+
+## With Nav2 robots
+
+The two halves of this repository together: the fleet manager gives orders,
+and each robot runs `vda5050_nav2_adapter` in front of its own Nav2 stack.
+
+```
+ fleet_manager ── MQTT ──┬── adapter (namespace robot1) ── Nav2 ── robot 1 ┐
+                         └── adapter (namespace robot2) ── Nav2 ── robot 2 ┴ one Gazebo world
+```
+
+`vda5050_fleet/test/fleet_nav2_test.py` sets this up with two TurtleBot3s in
+the TurtleBot3 world, using Nav2's own multi-robot launch file: every robot
+has its namespace, its AMCL, planner and controller, and its lidar sees the
+other robot. The roadmap (`config/tb3_sandbox_roadmap.json`) is two rows of
+four nodes in the lanes between the pillars, 1.1 m apart:
+
+```
+ N1 ── N2 ── N3 ── N4      y =  0.55
+ │     │     │     │
+ S1 ── S2 ── S3 ── S4      y = -0.55
+```
+
+Five rounds of two tasks: swap corners, swap back, a stop that lies on the
+other robot's way, two neighbours changing places (one has to go round by
+the other row), and home. The script fails if a task does not finish, or if
+the positions the robots report (five times a second) ever come closer than
+the tolerances allow.
+
+What had to be set, and why:
+
+| Setting | Value | Reason |
+|---|---|---|
+| `vehicle-radius` | 0.15 m | TurtleBot3 burger: 0.105 m |
+| `attach-tolerance` | 0.35 m | Nav2 counts a goal as reached within 0.25 m; AMCL adds its error |
+| resulting clearance | 1.0 m | 2 × 0.15 + 2 × 0.35; the nodes are 1.1 m apart, so neighbours may both be occupied |
+| `default-speed` | 0.2 m/s | For the plan's times only |
+| adapter: `namespace`, `serial_number` | `robot1`, ... | One adapter per robot; the launch file remaps `/tf` into the namespace, where a namespaced Nav2 publishes it |
+
+Result on an Apple-silicon Mac in a container and in CI: all ten tasks
+finish. Closest approach 0.92 m, between two robots standing at
+neighbouring nodes, each about a quarter of a metre from its node, which is
+Nav2's goal tolerance at work. In one run a Nav2 goal failed; the fleet
+manager cancelled the order, sent the robot on from where it stood, and the
+task finished.
+
+What this shows: the orders the fleet manager writes (base, horizon,
+updates) are carried out by the adapter and Nav2 as intended, and the
+recovery works against a real navigation failure. What it does not show:
+anything about more robots, larger maps, real hardware, or robots that
+leave their lane.
+
+To run it: `docker/sim.sh fleet-nav2` (see `docker/README.md`). It has no
+window. With a display and RViz attached the same setup fails, for a reason
+in Nav2's multi-robot launch that is described in
+[testing.md](testing.md#fleet-traffic-control).
 
 ## Interface
 
@@ -365,9 +422,14 @@ These are the things to know before trusting this with real vehicles.
   takes milliseconds there (400 random problems with up to eight vehicles on
   up to 30 nodes: 1.4 ms on average, 84 ms at worst, on one core). The conflict table is quadratic in the number of
   resources and the planner was not measured on large maps.
-- **Never run against a real fleet manager's vehicles or real robots.** The
+- **Never run against somebody else's vehicles or real robots.** The
   vehicle side it was tested against is this repository's own. An error in
-  how both sides read the standard would not show.
+  how both sides read the standard would not show. With Nav2 it has run
+  two simulated robots on eight nodes, no more.
+- **Nav2 does not follow the roadmap's lines.** The fleet manager sends a
+  robot from node to node; how it gets there is Nav2's business. Between
+  neighbouring nodes in open space that is nearly straight. Around an
+  obstacle it is not, and then the robot may leave what it holds.
 
 ## Evidence
 
@@ -423,6 +485,11 @@ way when its task was cancelled, a failure hidden behind a lost message,
 credit for a stop given to the wrong task, a crowded loop circling for ever
 without serving a stop, a detour granted three steps deep that locked a
 corridor. Each is now a named test.
+
+**With Nav2** (`vda5050_fleet/test/fleet_nav2_test.py`, in CI): see
+[With Nav2 robots](#with-nav2-robots). Two robots, ten tasks, closest
+approach 0.92 m where the fleet manager aims for 1.0 m between what two
+robots hold.
 
 **System test** (`vda5050_fleet/test/fleet_system_test.py`, in CI): the
 `fleet_manager` program, a real Mosquitto broker and four `sim_vehicle`

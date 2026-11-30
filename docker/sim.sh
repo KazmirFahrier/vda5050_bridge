@@ -11,6 +11,7 @@
 #   docker/sim.sh fleet        fleet manager, broker and four simulated vehicles
 #   docker/sim.sh nav2         the adapter driving Nav2 with the loopback simulator
 #   docker/sim.sh gazebo       the same in Gazebo, with lidar and AMCL
+#   docker/sim.sh fleet-nav2   the fleet manager driving two Nav2 robots in Gazebo
 #   docker/sim.sh view         Nav2 and Gazebo with RViz, to watch in a browser
 #   docker/sim.sh order        send the robot of `view` a VDA 5050 order to drive
 #   docker/sim.sh shell        a shell in the container
@@ -74,6 +75,9 @@ case "${1:-}" in
     echo "starting Nav2 with Gazebo and RViz; stop with Ctrl-C"
     inside "ros2 launch nav2_bringup tb3_simulation_launch.py headless:=${HEADLESS:-True} use_rviz:=True"
     ;;
+  fleet-nav2)
+    inside "TIME_SCALE=${TIME_SCALE:-4} python3 $SRC/vda5050_fleet/test/fleet_nav2_test.py"
+    ;;
   order)
     inside "bash $SRC/docker/demo_order.sh"
     ;;
@@ -84,7 +88,7 @@ case "${1:-}" in
     docker rm -f "$NAME"
     ;;
   *)
-    sed -n '5,18p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '5,19p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac

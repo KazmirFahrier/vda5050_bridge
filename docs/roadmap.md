@@ -7,10 +7,10 @@
 | `vda5050_core` | Implemented; 123 unit tests, 98.8 % line coverage, schema-conformant |
 | `fault_core` | Implemented; 54 unit tests |
 | `fleet_core` | Implemented; 91 unit tests, 97 % line coverage |
-| `vda5050_fleet` | Implemented; system test with a real broker and four vehicle processes passes in CI |
+| `vda5050_fleet` | Implemented; system test with a real broker and four vehicle processes passes in CI; so does a test in which it drives two Nav2 robots in Gazebo through the adapter |
 | `fault_msgs`, `fault_manager`, `fault_gateway` | Implemented; 37 unit tests for the gateway; one end-to-end test of all fault nodes passes in CI |
 | `vda5050_nav2_adapter` | Implemented; builds on ROS 2 Jazzy; integration test and Nav2 system test (loopback and Gazebo) pass in CI |
-| CI | Nine jobs: two standalone builds, colcon build with tests and linters plus the integration test and the fault system test, schema conformance, coverage, fuzzing, Nav2 in two simulators, the fleet system test |
+| CI | Ten jobs (the tenth: the fleet manager driving two Nav2 robots in Gazebo). The other nine: two standalone builds, colcon build with tests and linters plus the integration test and the fault system test, schema conformance, coverage, fuzzing, Nav2 in two simulators, the fleet system test |
 
 ## Fault management
 
@@ -42,9 +42,12 @@ with recovery, command interface, the program and a simulated vehicle. See
 
 Possible next steps, most valuable first:
 
-- Run the fleet manager with vehicles that use `vda5050_nav2_adapter` and
-  Nav2 (several robots in one Gazebo world). This is the missing link between
-  the two halves of this repository
+- More than the one test that joins the two halves (two Nav2 robots on
+  eight nodes): three or more robots, a map with narrow places, a robot that
+  leaves its lane to avoid an obstacle
+- A multi-robot simulation launch of our own with a single clock bridge, so
+  that several Nav2 robots can also be watched in RViz (Nav2's launch file
+  bridges the clock once per robot, which breaks under a visible desktop)
 - Keep tasks and the last known state across a restart
 - Handle a vehicle that is online but cannot be placed better than by waiting
   ten seconds: for example, keep its last known surroundings closed

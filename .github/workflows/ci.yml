@@ -155,6 +155,37 @@ jobs:
           source install/setup.bash
           bash src/vda5050_bridge/vda5050_nav2_adapter/test/nav2_simulation_test.sh
 
+  fleet-nav2:
+    name: Fleet manager driving two Nav2 robots in Gazebo
+    runs-on: ubuntu-24.04
+    container: ros:jazzy
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: src/vda5050_bridge
+      - name: Install dependencies
+        run: |
+          apt-get update
+          apt-get install -y libmosquitto-dev mosquitto mosquitto-clients \
+            ros-jazzy-navigation2 ros-jazzy-nav2-bringup ros-jazzy-nav2-minimal-tb3-sim \
+            xvfb mesa-utils libgl1-mesa-dri libegl1
+          rosdep update
+          rosdep install --from-paths src --ignore-src -y
+      - name: Build
+        shell: bash
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          colcon build
+      - name: Two robots change places five times under the fleet manager
+        shell: bash
+        env:
+          TIME_SCALE: 8
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          source install/setup.bash
+          python3 src/vda5050_bridge/vda5050_fleet/test/fleet_nav2_test.py
+
   fleet-system:
     name: Fleet manager with four vehicle processes and a real broker
     runs-on: ubuntu-24.04
