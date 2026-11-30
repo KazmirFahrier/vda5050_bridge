@@ -18,7 +18,7 @@ Then any of:
 | `docker/sim.sh fleet` | The fleet manager, a broker and four simulated vehicles (the fleet system test) |
 | `docker/sim.sh nav2` | The adapter driving real Nav2, robot simulated by Nav2's loopback simulator |
 | `docker/sim.sh gazebo` | The same in Gazebo: lidar, AMCL, obstacles |
-| `docker/sim.sh fleet-nav2` | The fleet manager driving two Nav2 robots in Gazebo through two adapters. `VIEW=1` shows RViz on the browser desktop |
+| `docker/sim.sh fleet-nav2` | The fleet manager driving two Nav2 robots in Gazebo through two adapters (no window; it prints what happens) |
 | `docker/sim.sh view` | Nav2 and Gazebo with RViz on the browser desktop, to watch and click goals |
 | `docker/sim.sh order` | While `view` runs: sends the robot a VDA 5050 order (A to C to D, between the pillars) |
 | `docker/sim.sh shell` | A shell in the container |

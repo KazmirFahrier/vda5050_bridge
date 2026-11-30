@@ -416,6 +416,21 @@ one run Nav2 failed a goal; the fleet manager's recovery handled it and the
 test passed. The test prints such events as notes and does not fail on them:
 recovering from them is what is being tested.
 
+Run on a visible desktop with RViz, the same setup failed every time, and
+the cause is worth knowing. Nav2's multi-robot launch file bridges Gazebo's
+clock once per robot, so two processes publish the same clock. Their
+messages can arrive out of order; every node on simulation time then sees
+time jump back and empties its transform buffer. Headless, this happened
+between 0 and about 500 times in a run and Nav2 coped (one goal failed in
+one run and was recovered). With the desktop it happened thousands of
+times: Nav2 aborted goals at once, and after three failures in a row the
+fleet manager took each robot out of service, as designed. Nothing unsafe
+happened and no work got done. Two consequences here: the adapters in this
+test run on the wall clock, which they are indifferent to since they only
+ask for the latest transform; and the test has no viewing mode. A launch
+file with a single clock bridge would be the proper cure; it is on the
+roadmap.
+
 The test also found two leaks in older test scripts, which only show when
 several tests run in one container (CI gives each its own): the adapter
 integration test left a transform publisher behind that told the next test

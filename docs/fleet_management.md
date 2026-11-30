@@ -341,7 +341,10 @@ recovery works against a real navigation failure. What it does not show:
 anything about more robots, larger maps, real hardware, or robots that
 leave their lane.
 
-To watch it: `VIEW=1 docker/sim.sh fleet-nav2` (see `docker/README.md`).
+To run it: `docker/sim.sh fleet-nav2` (see `docker/README.md`). It has no
+window. With a display and RViz attached the same setup fails, for a reason
+in Nav2's multi-robot launch that is described in
+[testing.md](testing.md#fleet-traffic-control).
 
 ## Interface
 

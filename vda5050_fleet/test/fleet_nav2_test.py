@@ -18,10 +18,8 @@ past each other. The script records where every robot says it is and
 fails if two ever come too close.
 
 Needs a sourced ROS 2 workspace with this repository built, Nav2 and
-nav2_minimal_tb3_sim. Usage:
-
-  fleet_nav2_test.py                the test
-  VIEW=1 fleet_nav2_test.py         the same with RViz, on display $DISPLAY
+nav2_minimal_tb3_sim. There is no window to watch: see the note on the
+simulation clock in docs/testing.md.
 """
 
 import itertools
@@ -106,7 +104,6 @@ class Test:
         self.logs = tempfile.mkdtemp(prefix='fleet_nav2_test_')
         self.request = 0
         self.watcher = None
-        self.view = os.environ.get('VIEW', '') not in ('', '0')
 
     # ---------------------------------------------------------- processes ----
 
@@ -239,11 +236,9 @@ class Test:
         robots = '; '.join(
             f'{name}={{x: {x}, y: {y}, yaw: {yaw}}}' for name, (_, x, y, yaw) in ROBOTS.items())
         launch = ['ros2', 'launch', 'nav2_bringup', 'cloned_multi_tb3_simulation_launch.py',
-                  f'robots:={robots}', 'autostart:=True',
-                  'use_rviz:=' + ('True' if self.view else 'False')]
+                  f'robots:={robots}', 'autostart:=True', 'use_rviz:=False']
         env = dict(os.environ, LIBGL_ALWAYS_SOFTWARE='1')
-        if not self.view:
-            launch = ['xvfb-run', '-a'] + launch  # Gazebo renders the lidars with OpenGL
+        launch = ['xvfb-run', '-a'] + launch  # Gazebo renders the lidars with OpenGL
         print('== starting Gazebo and one Nav2 stack per robot ==', flush=True)
         self.start('simulation', launch, env)
 
@@ -277,8 +272,14 @@ class Test:
         for robot in ROBOTS:
             self.start('adapter_' + robot, [
                 'ros2', 'launch', 'vda5050_nav2_adapter', 'adapter.launch.py',
-                f'params_file:={params}', f'namespace:={robot}', f'serial_number:={robot}',
-                'use_sim_time:=true'])
+                f'params_file:={params}', f'namespace:={robot}', f'serial_number:={robot}'])
+        # The adapters run on the wall clock on purpose. Nav2's multi-robot
+        # launch bridges the simulation clock once per robot; on a loaded
+        # machine the two streams interleave out of order, every node on
+        # simulation time sees time jump back and empties its transform
+        # buffer, and an adapter that has just lost its transforms cannot
+        # say where the robot is. The adapter only ever asks for the latest
+        # transform, so it does not need the simulation clock.
         self.start('fleet_manager', [
             os.path.join(fleet_prefix, 'lib', 'vda5050_fleet', 'fleet_manager'),
             '--roadmap', roadmap, '--vehicle-radius', str(RADIUS),

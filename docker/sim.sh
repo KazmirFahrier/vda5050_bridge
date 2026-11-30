@@ -76,9 +76,7 @@ case "${1:-}" in
     inside "ros2 launch nav2_bringup tb3_simulation_launch.py headless:=${HEADLESS:-True} use_rviz:=True"
     ;;
   fleet-nav2)
-    # VIEW=1 shows RViz on the browser desktop.
-    if [ -n "${VIEW:-}" ]; then inside "bash $SRC/docker/desktop.sh"; fi
-    inside "VIEW=${VIEW:-} TIME_SCALE=${TIME_SCALE:-4} python3 $SRC/vda5050_fleet/test/fleet_nav2_test.py"
+    inside "TIME_SCALE=${TIME_SCALE:-4} python3 $SRC/vda5050_fleet/test/fleet_nav2_test.py"
     ;;
   order)
     inside "bash $SRC/docker/demo_order.sh"

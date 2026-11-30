@@ -91,7 +91,7 @@ python3 vda5050_fleet/test/fleet_nav2_test.py
 in a sourced workspace with Nav2 and `nav2_minimal_tb3_sim`: Gazebo with two
 TurtleBot3s, a Nav2 stack and an adapter for each, and the fleet manager
 taking them past each other on `config/tb3_sandbox_roadmap.json`. Runs in
-CI. `VIEW=1` adds RViz. Details:
+CI. Details:
 [docs/fleet_management.md](../docs/fleet_management.md#with-nav2-robots).
 
 ## What is not here
