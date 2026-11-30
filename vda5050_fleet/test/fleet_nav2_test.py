@@ -297,7 +297,7 @@ class Test:
         self.swap('swap back', {'robot1': 'S1', 'robot2': 'N4'})
         # 3: one robot's stop lies on the other one's way: it may only enter
         # after the other has passed.
-        self.swap('stop on the other one\'s way', {'robot1': 'S3', 'robot2': 'S2'})
+        self.swap("stop on the other one's way", {'robot1': 'S3', 'robot2': 'S2'})
         # 4: neighbours change places. They cannot pass through each other;
         # one has to go round by the other row.
         self.swap('neighbours change places', {'robot1': 'S2', 'robot2': 'S3'})
