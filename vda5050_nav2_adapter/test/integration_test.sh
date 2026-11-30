@@ -33,6 +33,12 @@ HEADER='"headerId":1,"timestamp":"2026-01-01T00:00:00.000Z","version":"2.0.0","m
 PIDS=()
 cleanup() {
   for pid in "${PIDS[@]}"; do kill "$pid" 2>/dev/null; done
+  # "ros2 run" and "ros2 launch" start the real program as a child, which the
+  # kill above does not reach. Left behind, the transform publisher would
+  # tell the next test in the same container that the robot is at (0, 0).
+  pkill -f "tf2_ros/static_transform_publisher" 2>/dev/null
+  pkill -f "vda5050_nav2_adapter/vda5050_adapter" 2>/dev/null
+  return 0
 }
 trap cleanup EXIT
 

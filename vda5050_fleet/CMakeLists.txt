@@ -50,7 +50,8 @@ target_link_libraries(sim_vehicle PRIVATE ${PROJECT_NAME}_mqtt)
 if(ament_cmake_FOUND)
   install(TARGETS fleet_manager sim_vehicle RUNTIME DESTINATION lib/${PROJECT_NAME})
   install(DIRECTORY config DESTINATION share/${PROJECT_NAME})
-  install(PROGRAMS test/fleet_system_test.py DESTINATION lib/${PROJECT_NAME})
+  install(PROGRAMS test/fleet_system_test.py test/fleet_nav2_test.py
+    DESTINATION lib/${PROJECT_NAME})
 
   if(BUILD_TESTING)
     find_package(ament_lint_auto REQUIRED)

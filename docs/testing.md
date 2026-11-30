@@ -392,6 +392,36 @@ topic (10 Hz) and fails if two were ever closer than two radii minus 0.25 m
 of allowance for the positions not being simultaneous. In the runs so far
 the closest approach was 2.0 m.
 
+**Fleet manager with Nav2** (`vda5050_fleet/test/fleet_nav2_test.py`). The
+only test in which both halves of the repository run together. Real: the
+`fleet_manager` program, a broker, two adapters, two complete Nav2 stacks in
+their own namespaces. Simulated by Gazebo: two TurtleBot3s in one world,
+each with a lidar that sees the other.
+
+1. Gazebo and both Nav2 stacks are started with Nav2's multi-robot launch
+   file; AMCL is told where each robot stands until both stacks are active
+2. two adapters and the fleet manager are started; the fleet manager must
+   find both robots at their nodes
+3. five rounds of two tasks each: swap corners, swap back, a stop on the
+   other robot's way, neighbours changing places, home. Every task must
+   finish and every robot must be reported at its node
+4. the counters must show ten finished tasks, none failed, and no plan that
+   failed the check
+5. the closest approach, from the positions both adapters report five times
+   a second, must stay above what the tolerances allow
+
+Observed: closest approach 0.92 m (the fleet manager keeps what two robots
+hold 1.0 m apart; each robot may be 0.35 m from where it is held to be). In
+one run Nav2 failed a goal; the fleet manager's recovery handled it and the
+test passed. The test prints such events as notes and does not fail on them:
+recovering from them is what is being tested.
+
+The test also found two leaks in older test scripts, which only show when
+several tests run in one container (CI gives each its own): the adapter
+integration test left a transform publisher behind that told the next test
+the robot was at (0, 0), and the Nav2 simulation test left a map server
+behind that blocked the next Nav2 from starting. Both now clean up.
+
 ## The adapter integration test
 
 `vda5050_nav2_adapter/test/integration_test.sh` runs the real node, started
@@ -525,8 +555,9 @@ Read this before claiming more than is true.
   met this repository's own vehicle side, so a shared misreading of the
   standard would not show. Interoperability rests on schema conformance, not
   on a session with a real product.
-- **The fleet manager with Nav2.** Its vehicles in every test are the
-  protocol core with a point for a body. It has not driven the adapter.
+- **The fleet manager with Nav2 beyond one small case.** Two simulated
+  robots on eight nodes. Everywhere else its vehicles are the protocol core
+  with a point for a body.
 - **The fleet manager at scale or over days.** Up to six vehicles, up to 24
   nodes, simulated minutes. Planning time on a large roadmap was not
   measured.
