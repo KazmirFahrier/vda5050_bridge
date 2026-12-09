@@ -182,6 +182,20 @@ master -> order o1/1: releases N1 -> N2
 A fleet of simulated vehicles under the fleet manager, with a real broker:
 see [vda5050_fleet/README.md](vda5050_fleet/README.md).
 
+## Run the simulations with only Docker
+
+No ROS on the host, for example on a Mac:
+
+```bash
+docker/sim.sh image && docker/sim.sh up && docker/sim.sh build
+docker/sim.sh fleet        # the fleet manager with four simulated vehicles
+docker/sim.sh fleet-nav2   # the fleet manager driving two Nav2 robots in Gazebo
+docker/sim.sh view         # one Nav2 robot in Gazebo, with RViz in the browser
+```
+
+Step by step, including how to start again after everything was deleted and
+what to do when something fails: [docker/README.md](docker/README.md).
+
 ## Build with ROS 2
 
 Target: ROS 2 Jazzy on Ubuntu 24.04. These are the commands CI runs.
