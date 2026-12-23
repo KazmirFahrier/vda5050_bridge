@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <random>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -514,6 +515,178 @@ TEST(FleetDiscovery, AVehicleThatStopsShortOfItsOrderIsNoticed)
   expect_clean(world);
 }
 
+TEST(FleetDiscovery, ANodeOfItsOrderWithTheNumberOfAnotherOneIsNotBelieved)
+{
+  sim::World world(test_maps::corridor(), fleet_config());
+  EventLog log(world);
+  sim::SimVehicle & vehicle = world.add_vehicle("v1", "A");
+  world.run_for(1.0);
+  const TaskId task = *world.fleet().submit(go_to("E"), world.now());
+  world.run_for(1.5);
+  // The number of C, but the name of a node that is not even next to it.
+  vda5050_core::State odd = vehicle.session().orders().snapshot();
+  odd.header.header_id = 9999;
+  odd.header.manufacturer = "sim";
+  odd.header.serial_number = "v1";
+  odd.header.version = "2.0.0";
+  odd.header.timestamp = "2026-01-01T00:00:00.000Z";
+  odd.last_node_sequence_id = 4;
+  odd.last_node_id = "E";
+  world.fleet().on_message(
+    "uagv/v2/sim/v1/state", vda5050_core::encode_state(odd), world.now());
+  EXPECT_TRUE(log.saw("order_mismatch", "v1"));
+  EXPECT_EQ(view_of(world, "v1").node, "A");  // not moved on in the books
+  ASSERT_TRUE(world.run_until([&] {return world.all_tasks_over();}, 120.0));
+  EXPECT_TRUE(world.fleet().task(task)->state == TaskState::Finished);
+  EXPECT_NEAR(vehicle.x(), 8.0, 1e-9);
+  expect_clean(world);
+}
+
+TEST(FleetDiscovery, AVehicleThatLosesItsPositionGetsNoOrdersUntilItHasOneAgain)
+{
+  sim::World world(test_maps::corridor(), fleet_config());
+  EventLog log(world);
+  sim::SimVehicle & vehicle = world.add_vehicle("v1", "A");
+  world.run_for(1.0);
+  EXPECT_TRUE(view_of(world, "v1").available);
+
+  vehicle.set_localized(false);
+  world.run_for(6.0);  // until its next state
+  EXPECT_FALSE(view_of(world, "v1").available);
+  EXPECT_EQ(view_of(world, "v1").unavailable_reason, "position lost");
+  EXPECT_EQ(view_of(world, "v1").node, "A");  // the others still stay away from it
+  const TaskId task = *world.fleet().submit(go_to("C"), world.now());
+  world.run_for(20.0);
+  EXPECT_TRUE(world.orders().empty());
+  EXPECT_TRUE(world.fleet().task(task)->state == TaskState::Queued);
+
+  vehicle.set_localized(true);
+  ASSERT_TRUE(world.run_until([&] {return world.all_tasks_over();}, 60.0));
+  EXPECT_TRUE(world.fleet().task(task)->state == TaskState::Finished);
+  EXPECT_NEAR(vehicle.x(), 4.0, 1e-9);
+  expect_clean(world);
+}
+
+TEST(FleetDiscovery, AVehicleStoppedWithoutAPositionKeepsWhatItHoldsUntilItHasOne)
+{
+  // Stopped between two nodes, and it cannot say where. Taking it for being at
+  // the node it left last would open the edge it stands on to the others.
+  sim::World world(test_maps::corridor(), fleet_config());
+  sim::SimVehicle & lost = world.add_vehicle("v1", "A");
+  world.add_vehicle("v2", "E");
+  world.run_for(1.0);
+  const TaskId task = *world.fleet().submit(go_to("C", "v1"), world.now());
+  world.run_for(1.5);
+  lost.set_localized(false);
+  world.run_for(0.1);
+  ASSERT_TRUE(world.fleet().cancel(task, world.now()));
+  world.run_for(20.0);
+  EXPECT_FALSE(lost.moving());
+  EXPECT_GT(lost.x(), 0.5);  // between A and B
+  EXPECT_LT(lost.x(), 1.9);
+  const std::vector<std::string> held = view_of(world, "v1").claimed;
+  EXPECT_TRUE(std::find(held.begin(), held.end(), "node B") != held.end());
+
+  world.fleet().submit(go_to("B", "v2"), world.now());
+  world.run_for(30.0);
+  expect_clean(world);
+
+  lost.set_localized(true);
+  world.fleet().submit(go_to("A", "v1"), world.now());
+  ASSERT_TRUE(world.run_until([&] {return world.all_tasks_over();}, 120.0));
+  EXPECT_EQ(view_of(world, "v1").node, "A");
+  EXPECT_EQ(view_of(world, "v2").node, "B");
+  expect_clean(world);
+}
+
+// ------------------------------------------------ the fleet manager restarts ----
+
+namespace
+{
+
+/// Drive to `first`, restart the fleet manager, then order a pick at `second`.
+/// The vehicle remembers its last order, the fleet manager does not.
+void expect_work_after_restart(const std::string & first, const std::string & second)
+{
+  const auto pick_at = [](const std::string & node) {
+      TaskRequest request;
+      vda5050_core::Action pick;
+      pick.action_type = "pick";
+      pick.blocking_type = vda5050_core::BlockingType::Hard;
+      request.stops.push_back(TaskStop{node, {pick}, -1.0});
+      return request;
+    };
+  sim::World world(test_maps::corridor(), fleet_config());
+  EventLog log(world);
+  sim::SimVehicle & vehicle = world.add_vehicle("v1", "A");
+  world.run_for(1.0);
+  world.fleet().submit(pick_at(first), world.now());
+  ASSERT_TRUE(world.run_until([&] {return world.all_tasks_over();}, 60.0));
+  const std::string last_order = world.orders().back().order_id;
+  const std::size_t orders_before = world.orders().size();
+
+  world.restart_fleet_manager();
+  world.run_for(1.0);
+  const TaskId task = *world.fleet().submit(pick_at(second), world.now());
+  ASSERT_TRUE(world.run_until([&] {return world.all_tasks_over();}, 60.0));
+  EXPECT_TRUE(world.fleet().task(task)->state == TaskState::Finished);
+  // Finished must mean that it was done: driven there, and picked twice in all.
+  const MapNode & goal =
+    world.fleet().roadmap().node(*world.fleet().roadmap().find_node(second));
+  EXPECT_NEAR(vehicle.x(), goal.x, 1e-9);
+  EXPECT_EQ(vehicle.finished_actions().size(), 2u);
+  EXPECT_NE(world.orders()[orders_before].order_id, last_order);
+  EXPECT_FALSE(log.saw("order_rejected"));
+  EXPECT_FALSE(log.saw("vehicle_resync"));
+  expect_clean(world);
+}
+
+}  // namespace
+
+TEST(FleetRestart, TheNextTaskIsCarriedOutWhateverTheLastOneWas)
+{
+  // Shorter than, as long as and longer than the route before, whose order
+  // was sent in one piece (two edges) or extended (four).
+  expect_work_after_restart("C", "E");
+  expect_work_after_restart("C", "B");
+  expect_work_after_restart("E", "C");
+  expect_work_after_restart("E", "A");
+  expect_work_after_restart("B", "E");
+}
+
+TEST(FleetRestart, AnOrderRefusedAsOutdatedIsNotTakenForConfirmed)
+{
+  // Another master control has used the orderId that comes next, with a higher
+  // orderUpdateId. The vehicle refuses the order, but the orderId in its state
+  // is the right one.
+  sim::World world(test_maps::corridor(), fleet_config());
+  EventLog log(world);
+  sim::SimVehicle & vehicle = world.add_vehicle("v1", "A");
+  world.run_for(1.0);
+  world.fleet().submit(go_to("B"), world.now());
+  ASSERT_TRUE(world.run_until([&] {return world.all_tasks_over();}, 60.0));
+  vda5050_core::Order theirs = world.orders().back();
+  const std::string ours = theirs.order_id;
+  ASSERT_EQ(ours.back(), '1');
+  theirs.order_id = ours.substr(0, ours.size() - 1) + "2";
+  theirs.order_update_id = 7;
+  theirs.nodes.erase(theirs.nodes.begin(), theirs.nodes.end() - 1);
+  theirs.edges.clear();
+  theirs.nodes.front().sequence_id = 8;  // further than the next route will go
+  vehicle.deliver("uagv/v2/sim/v1/order", vda5050_core::encode_order(theirs));
+  EXPECT_EQ(vehicle.session().orders().snapshot().order_id, theirs.order_id);
+  world.run_for(1.0);
+
+  const TaskId task = *world.fleet().submit(go_to("D"), world.now());
+  world.run_for(0.3);
+  EXPECT_TRUE(log.saw("order_rejected", "v1"));
+  EXPECT_FALSE(world.fleet().task(task)->state == TaskState::Finished);
+  ASSERT_TRUE(world.run_until([&] {return world.all_tasks_over();}, 60.0));
+  EXPECT_TRUE(world.fleet().task(task)->state == TaskState::Finished);
+  EXPECT_NEAR(vehicle.x(), 6.0, 1e-9);
+  expect_clean(world);
+}
+
 // ------------------------------------------------------------ the network ----
 
 TEST(FleetNetwork, LostMessagesAreMadeUpFor)
@@ -992,7 +1165,7 @@ Scenario run_scenario(unsigned seed, bool chaos)
       if (world.time() < chaos_until && pick(200) == 0) {
         const int index = pick(static_cast<unsigned>(robots));
         sim::SimVehicle & vehicle = *world.vehicles()[static_cast<std::size_t>(index)];
-        switch (pick(6)) {
+        switch (pick(7)) {
           case 0:
             if (vehicle.connected()) {
               vehicle.drop_connection();
@@ -1012,6 +1185,10 @@ Scenario run_scenario(unsigned seed, bool chaos)
             vehicle.session().orders().set_hold(true);
             repairs.push_back({world.time() + 2 + pick(15), index, 4});
             break;
+          case 5:
+            vehicle.set_localized(false);
+            repairs.push_back({world.time() + 2 + pick(15), index, 5});
+            break;
           default: {
               const std::vector<TaskView> all = world.fleet().tasks();
               if (!all.empty()) {
@@ -1028,6 +1205,8 @@ Scenario run_scenario(unsigned seed, bool chaos)
         sim::SimVehicle & vehicle = *world.vehicles()[static_cast<std::size_t>(it->vehicle)];
         if (it->kind == 0) {
           vehicle.connect(world.now());
+        } else if (it->kind == 5) {
+          vehicle.set_localized(true);
         } else {
           vehicle.session().orders().set_external_errors({});
           vehicle.session().orders().set_hold(false);
@@ -1108,11 +1287,78 @@ TEST(FleetSoak, RandomFleetsFinishEveryTaskWithoutAnyVehicleComingTooClose)
   run_many(1, scenario_count(40), false);
 }
 
+TEST(FleetSoak, WhatIsReportedAsFinishedAfterARestartHasBeenDone)
+{
+  // The fleet manager is restarted at a random moment, with vehicles driving,
+  // working and standing. The tasks given to the new one must all be finished,
+  // and for each of them a vehicle must have carried out the action in it.
+  const unsigned count = scenario_count(30);
+  std::size_t tasks = 0;
+  for (unsigned seed = 1; seed <= count; ++seed) {
+    std::mt19937 random(seed);
+    const auto draw = [&random](unsigned n) {return static_cast<int>(random() % n);};
+    const Roadmap map = test_maps::grid(3 + draw(3), 2 + draw(3));
+    sim::WorldOptions options;
+    options.seed = seed;
+    options.loss = seed % 3 == 0 ? 0.1 : 0.0;
+    sim::World world(map, fleet_config(), options);
+    const unsigned nodes = static_cast<unsigned>(map.node_count());
+    const int robots = 1 + draw(3);
+    for (int i = 0; i < robots; ++i) {
+      world.add_vehicle("v" + std::to_string(i + 1), map.node(2 * i).id);
+    }
+    world.run_for(1.0);
+    const auto submit = [&](int how_many) {
+        for (int k = 0; k < how_many; ++k) {
+          vda5050_core::Action pick;
+          pick.action_type = "pick";
+          pick.blocking_type = vda5050_core::BlockingType::Hard;
+          TaskRequest request;
+          request.stops.push_back(TaskStop{map.node(draw(nodes)).id, {pick}, -1.0});
+          world.fleet().submit(request, world.now());
+        }
+      };
+    submit(4);
+    world.run_for(0.1 * draw(400));
+    const std::size_t orders_before = world.orders().size();
+    world.restart_fleet_manager();
+    world.run_for(0.1 * draw(30));
+    submit(4);
+    const bool over = world.run_until([&] {return world.all_tasks_over();}, 400.0);
+
+    std::set<std::string> ordered;
+    for (std::size_t i = orders_before; i < world.orders().size(); ++i) {
+      for (const vda5050_core::Node & node : world.orders()[i].nodes) {
+        for (const vda5050_core::Action & action : node.actions) {
+          ordered.insert(action.action_id);
+        }
+      }
+    }
+    std::size_t done = 0;
+    for (const auto & vehicle : world.vehicles()) {
+      for (const std::string & id : vehicle->finished_actions()) {
+        done += ordered.count(id);
+      }
+    }
+    const std::size_t finished = world.fleet().stats().tasks_finished;
+    if (!over || finished != 4u || done != 4u || !world.violations().empty()) {
+      EXPECT_EQ(seed, 0u);  // shows which seed failed
+      EXPECT_TRUE(over);
+      EXPECT_EQ(finished, 4u);
+      EXPECT_EQ(done, 4u);
+      expect_clean(world);
+    }
+    tasks += finished;
+  }
+  std::printf("             %u restarts, %zu tasks finished after them\n", count, tasks);
+}
+
 TEST(FleetSoak, WithFaultsInjectedNoVehicleComesTooCloseAndNoTaskIsLeftHanging)
 {
   // The same, with a fault every ten seconds on average during the first
   // minute: connections dropped, drives failing, vehicles slowed, held, with
-  // fatal errors, tasks cancelled. Afterwards every task must have ended one
-  // way or another, and the monitors must have stayed silent throughout.
+  // fatal errors, without a position, tasks cancelled. Afterwards every task
+  // must have ended one way or another, and the monitors must have stayed
+  // silent throughout.
   run_many(1000001, scenario_count(25), true);
 }
