@@ -47,6 +47,7 @@ class Watcher:
         self.events = []
         self.connection = None
         self.positions = {}
+        self.vehicle_errors = {}
         self.closest = (1e9, '')
         self.process = subprocess.Popen(
             ['mosquitto_sub', '-p', str(PORT), '-v', '-t', '#'],
@@ -69,6 +70,9 @@ class Watcher:
                     self.events.append(message)
                 elif topic == API + '/connection':
                     self.connection = message.get('connectionState')
+                elif topic.startswith('uagv/') and topic.endswith('/state'):
+                    self.vehicle_errors[topic.split('/')[3]] = [
+                        e.get('errorDescription', '') for e in message['errors']]
                 elif topic.endswith('/visualization') and 'agvPosition' in message:
                     self._moved(topic.split('/')[3], message['agvPosition'])
 
@@ -82,6 +86,10 @@ class Watcher:
     def get(self, reader):
         with self.lock:
             return reader(self)
+
+    def forget_status(self):
+        with self.lock:
+            self.status = None
 
 
 class Test:
@@ -178,6 +186,13 @@ class Test:
                 return item
         return {}
 
+    def node_position(self, node_id):
+        with open(self.roadmap) as file:
+            for node in json.load(file)['nodes']:
+                if node['id'] == node_id:
+                    return node['x'], node['y']
+        self.fail(f'no node {node_id} on the roadmap')
+
     def state_of(self, task_id):
         return self.task(task_id).get('state')
 
@@ -187,14 +202,40 @@ class Test:
 
     # ---------------------------------------------------------------- run ----
 
-    def run(self):
-        self.start('broker', ['mosquitto', '-p', str(PORT)])
-        time.sleep(1.0)
-        self.watcher = Watcher()
-        time.sleep(0.5)
+    def start_fleet_manager(self):
         self.start('fleet_manager', [
             os.path.join(self.bin_dir, 'fleet_manager'), '--roadmap', self.roadmap,
             '--port', str(PORT), '--state-timeout', '20', '--status-interval', '0.2'])
+
+    def leave_on_broker(self, topic, message):
+        """Publish with the retain flag; an empty message takes it off again."""
+        subprocess.run(
+            ['mosquitto_pub', '-p', str(PORT), '-r', '-t', topic] +
+            (['-m', json.dumps(message)] if message else ['-n']), check=True)
+
+    def run(self):
+        self.start('broker', ['mosquitto', '-p', str(PORT)])
+        time.sleep(1.0)
+        # Left-overs on the broker, with the retain flag: an order for v1 to
+        # drive from P1 to C1, and a task. Neither may be carried out.
+        old_order = {
+            'headerId': 1, 'timestamp': '2026-01-01T00:00:00.000Z', 'version': '2.0.0',
+            'manufacturer': 'sim', 'serialNumber': 'v1', 'orderId': 'old', 'orderUpdateId': 0,
+            'nodes': [
+                {'nodeId': 'P1', 'sequenceId': 0, 'released': True, 'actions': [],
+                 'nodePosition': {'x': 0.0, 'y': -2.0, 'mapId': 'warehouse'}},
+                {'nodeId': 'C1', 'sequenceId': 2, 'released': True, 'actions': [],
+                 'nodePosition': {'x': 0.0, 'y': 0.0, 'mapId': 'warehouse'}}],
+            'edges': [
+                {'edgeId': 'e', 'sequenceId': 1, 'released': True, 'startNodeId': 'P1',
+                 'endNodeId': 'C1', 'actions': []}]}
+        self.leave_on_broker('uagv/v2/sim/v1/order', old_order)
+        self.leave_on_broker(
+            API + '/command',
+            {'command': 'submit', 'requestId': 'old', 'stops': [{'node': 'A3'}]})
+        self.watcher = Watcher()
+        time.sleep(0.5)
+        self.start_fleet_manager()
         for serial, (_, x, y) in START.items():
             self.start_vehicle(serial, x, y)
 
@@ -206,6 +247,20 @@ class Test:
             lambda: all(
                 self.vehicle(s).get('available') and self.vehicle(s).get('node') == START[s][0]
                 for s in START), 30)
+
+        # 0. What the broker had kept is not carried out, and v1 says why.
+        self.wait(
+            'an order that the broker had kept is refused by the vehicle',
+            lambda: any('retained' in e for e in self.watcher.get(
+                lambda w: w.vehicle_errors['v1'])), 5)
+        time.sleep(1.0)
+        if self.watcher.get(lambda w: w.status)['tasks']:
+            self.fail('a command that the broker had kept was carried out')
+        if self.watcher.get(lambda w: w.positions['v1']) != START['v1'][1:]:
+            self.fail('v1 has moved')
+        print('ok: a command that the broker had kept is ignored by the fleet manager')
+        self.leave_on_broker('uagv/v2/sim/v1/order', None)
+        self.leave_on_broker(API + '/command', None)
 
         # 1. A command that cannot be carried out is refused, with a reason.
         refused = self.command({'command': 'submit', 'stops': [{'node': 'Nowhere'}]})
@@ -290,7 +345,28 @@ class Test:
         print('ok: no two vehicles ever touched')
         print(f"    {status['stats']}")
 
-        # 7. A clean stop is announced.
+        # 7. The fleet manager is killed and started again before each of these
+        #    tasks. So each is the first of its run, while the vehicle remembers
+        #    the first of the run before. What is reported as finished must
+        #    have been done. Each way is shorter than the one before it: that is
+        #    when an old "arrived" can pass for a new one.
+        for goal in ('C1', 'C3', 'C4'):
+            self.processes['fleet_manager'].kill()
+            self.wait('the fleet manager is killed',
+                      lambda: self.watcher.get(lambda w: w.connection) == 'OFFLINE', 10)
+            self.watcher.forget_status()
+            self.start_fleet_manager()
+            self.wait('it is back, and v3 is usable',
+                      lambda: self.vehicle('v3').get('available'), 30)
+            task = self.submit([{'node': goal, 'actions': pick}], vehicle='v3')
+            self.wait(f'a task to {goal} is reported as finished',
+                      lambda: self.state_of(task) == 'FINISHED', 120)
+            where = self.watcher.get(lambda w: w.positions['v3'])
+            if math.dist(where, self.node_position(goal)) > 0.3:
+                self.fail(f'v3 is at {where}, which is not {goal}')
+            print(f'ok: and v3 is really at {goal}')
+
+        # 8. A clean stop is announced.
         self.processes['fleet_manager'].send_signal(signal.SIGTERM)
         self.wait('the fleet manager says goodbye',
                   lambda: self.watcher.get(lambda w: w.connection) == 'OFFLINE', 10)
