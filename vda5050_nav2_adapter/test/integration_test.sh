@@ -9,7 +9,11 @@
 # Fake: Nav2 (fake_nav2_server.py succeeds every goal after a few seconds) and
 #       the robot pose (a static transform map -> base_link at the origin).
 #
-# Besides the normal message flow it covers three connection events:
+# Besides the normal message flow it covers
+#   - an order that is cancelled before Nav2 has answered the goal request
+#   - Nav2 dying in the middle of a drive
+#   - orders with the retain flag, which must not be carried out
+# and three connection events:
 #   - the broker dies and comes back while an order is being driven
 #   - the adapter is stopped cleanly (must announce OFFLINE)
 #   - the adapter is killed (the broker must publish the last will)
@@ -91,7 +95,12 @@ start_recorder
 ros2 run tf2_ros static_transform_publisher --frame-id map --child-frame-id base_link \
   >/dev/null 2>&1 & PIDS+=($!)
 # Each "drive" takes 4 s, long enough to take the broker away in the middle.
-FAKE_NAV_DELAY=4 python3 "${HERE}/fake_nav2_server.py" & PIDS+=($!)
+NAV_LOG="$(mktemp)"
+start_nav() {
+  FAKE_NAV_DELAY=4 python3 "${HERE}/fake_nav2_server.py" >>"$NAV_LOG" & NAV_PID=$!
+  PIDS+=("$NAV_PID")
+}
+start_nav
 
 echo "== starting adapter through its launch file =="
 ros2 launch vda5050_nav2_adapter adapter.launch.py params_file:="$PARAMS" & ADAPTER_PID=$!
@@ -138,6 +147,50 @@ send instantActions "{${HEADER},\"actions\":[{\"actionType\":\"factsheetRequest\
 wait_for "factsheet published" 10 \
   "^${PREFIX}/factsheet .*\"typeSpecification\""
 
+# order_from_n1 <order id> <x of the target>: a drive from N1, where the vehicle
+# is, to a node N8. N1 has no coordinates; see the next section but one.
+order_from_n1() {
+  echo "{${HEADER},\"orderId\":\"$1\",\"orderUpdateId\":0,\"nodes\":[\
+{\"nodeId\":\"N1\",\"sequenceId\":0,\"released\":true,\"actions\":[]},\
+{\"nodeId\":\"N8\",\"sequenceId\":2,\"released\":true,\"actions\":[],\"nodePosition\":{\"x\":$2,\"y\":0,\"mapId\":\"map\"}}],\
+\"edges\":[{\"edgeId\":\"E8\",\"sequenceId\":1,\"released\":true,\"startNodeId\":\"N1\",\"endNodeId\":\"N8\",\"actions\":[]}]}"
+}
+instant() {  # instant <action type> <action id>
+  echo "{\"actionType\":\"$1\",\"actionId\":\"$2\",\"blockingType\":\"HARD\"}"
+}
+
+echo "== cancelled before Nav2 has answered the goal request =="
+# The vehicle is paused, gets the order, and then stopPause and cancelOrder in
+# one message: the goal is sent and withdrawn before any answer can arrive.
+mark
+send instantActions "{${HEADER},\"actions\":[$(instant startPause p1)]}"
+wait_for_new "vehicle is paused" 10 "^${PREFIX}/state .*\"paused\":true"
+send order "$(order_from_n1 withdrawn 8)"
+wait_for_new "order accepted, not driving yet" 10 \
+  "^${PREFIX}/state .*\"driving\":false.*\"orderId\":\"withdrawn\""
+send instantActions "{${HEADER},\"actions\":[$(instant stopPause p2),$(instant cancelOrder c1)]}"
+wait_for_new "cancelOrder is finished and the vehicle stands at N1" 10 \
+  "^${PREFIX}/state .*\"actionId\":\"c1\",\"actionStatus\":\"FINISHED\".*\"driving\":false.*\"lastNodeId\":\"N1\""
+sleep 5
+grep -q "driving to (8.0, 0.0)" "$NAV_LOG" || fail "the goal never reached Nav2; this tested nothing"
+grep -q "cancelled on the way to (8.0, 0.0)" "$NAV_LOG" \
+  || fail "the robot drove on although its order was cancelled"
+echo "ok: the goal was cancelled as soon as Nav2 had accepted it"
+
+echo "== Nav2 dies during a drive =="
+mark
+send order "$(order_from_n1 orphaned 7)"
+wait_for_new "vehicle is driving" 10 "^${PREFIX}/state .*\"driving\":true.*\"orderId\":\"orphaned\""
+kill -9 "$NAV_PID"
+# DDS takes up to 20 s to notice a participant that went without a word.
+wait_for_new "the drive is reported as failed" 60 \
+  "^${PREFIX}/state .*\"driving\":false.*\"errorDescription\":\"could not reach node 'N8': the Nav2 action server has disappeared\".*\"errorType\":\"navigationError\""
+send instantActions "{${HEADER},\"actions\":[$(instant cancelOrder c2)]}"
+wait_for_new "the order can be cancelled" 10 \
+  "^${PREFIX}/state .*\"actionId\":\"c2\",\"actionStatus\":\"FINISHED\""
+start_nav
+sleep 8  # for the new one to start and the adapter to find it
+
 echo "== broker outage while an order is being driven =="
 # N1 has no coordinates here: the vehicle accepts it because it is the node it
 # last reached (the fake robot pose never moves from the origin).
@@ -163,6 +216,12 @@ wait_for_new "vehicle reconnects by itself and announces ONLINE" 60 \
 send instantActions "{${HEADER},\"actions\":[{\"actionType\":\"stateRequest\",\"actionId\":\"s2\",\"blockingType\":\"NONE\"}]}"
 wait_for_new "progress made offline is reported: o2 finished at N2, no errors" 15 \
   "^${PREFIX}/state .*\"actionId\":\"s2\",\"actionStatus\":\"FINISHED\".*\"driving\":false.*\"errors\":\[\].*\"lastNodeId\":\"N2\".*\"nodeStates\":\[\].*\"orderId\":\"o2\""
+
+echo "== an order with the retain flag =="
+mark
+mosquitto_pub -r -t "${PREFIX}/order" -m "$(order_from_n1 kept 6 | sed 's/N1/N2/g')"
+wait_for_new "sent while the vehicle is connected, it is like any other" 10 \
+  "^${PREFIX}/state .*\"driving\":false.*\"lastNodeId\":\"N8\".*\"orderId\":\"kept\""
 
 sleep 3
 echo "   ---- what the restarted broker saw of the vehicle's client ----"
@@ -195,6 +254,9 @@ mark
 PIDS+=("$CRASH_PID")
 wait_for_new "vehicle is ONLINE again" 20 \
   "^${PREFIX}/connection .*\"connectionState\":\"ONLINE\""
+wait_for_new "the order that the broker had kept is refused" 10 \
+  "^${PREFIX}/state .*\"errorDescription\":\"retained message ignored.*\"orderId\":\"\""
+mosquitto_pub -r -n -t "${PREFIX}/order"  # take it off the broker again
 kill -9 "$CRASH_PID"
 wait_for_new "broker publishes the last will: CONNECTIONBROKEN" 30 \
   "^${PREFIX}/connection .*\"connectionState\":\"CONNECTIONBROKEN\""

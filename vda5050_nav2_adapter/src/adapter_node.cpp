@@ -53,6 +53,11 @@ AdapterNode::AdapterNode(const rclcpp::NodeOptions & options)
   declare_parameter("global_frame", "map");
   declare_parameter("base_frame", "base_link");
   declare_parameter("navigate_action", "navigate_to_pose");
+  // How long Nav2's action server may be gone during a drive before the drive
+  // is reported as failed. Longer than the 3 s after which the example fault
+  // catalogue raises BRIDGE-NAV-001: with a fault manager the vehicle is then
+  // held, and drives on when Nav2 is back.
+  declare_parameter("navigate_server_timeout_s", 5.0);
   declare_parameter("battery_topic", "battery_state");
   declare_parameter("odometry_topic", "odom");
 
@@ -131,7 +136,9 @@ AdapterNode::CallbackReturn AdapterNode::on_configure(const rclcpp_lifecycle::St
         return std::nullopt;
       }
       return std::make_pair(position_.x, position_.y);
-    });
+    },
+    std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+      std::chrono::duration<double>(get_parameter("navigate_server_timeout_s").as_double())));
 
   actions_ = std::make_unique<TopicActionHandler>(
     *this, get_parameter("supported_actions").as_string_array(),
@@ -148,6 +155,7 @@ AdapterNode::CallbackReturn AdapterNode::on_configure(const rclcpp_lifecycle::St
   mqtt.username = get_parameter("mqtt.username").as_string();
   mqtt.password = get_parameter("mqtt.password").as_string();
   mqtt.client_id = identity.manufacturer + "-" + identity.serial_number;
+  dropped_messages_ = 0;
   try {
     transport_ = std::make_unique<MosquittoTransport>(mqtt);
   } catch (const std::exception & error) {
@@ -303,12 +311,19 @@ void AdapterNode::on_timer()
         session_->on_disconnected();
         break;
       case TransportEvent::Type::Message:
-        session_->on_message(event.topic, event.payload);
+        session_->on_message(event.topic, event.payload, event.retained);
         break;
     }
   }
+  if (transport_->dropped_messages() != dropped_messages_) {
+    RCLCPP_WARN(
+      get_logger(), "too slow for the traffic: %zu messages thrown away unread",
+      transport_->dropped_messages() - dropped_messages_);
+    dropped_messages_ = transport_->dropped_messages();
+  }
 
-  // 2. Fresh pose, then 3. publish whatever is due.
+  // 2. Is Nav2 still there? 3. Fresh pose, then 4. publish whatever is due.
+  navigation_->check_server(now);
   update_position();
   report_own_health(now);
   session_->tick(now);
