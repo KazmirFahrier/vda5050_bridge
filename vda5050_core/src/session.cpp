@@ -77,10 +77,19 @@ void Session::shutdown()
   connected_ = false;
 }
 
-void Session::on_message(const std::string & topic, std::string_view payload)
+void Session::on_message(const std::string & topic, std::string_view payload, bool retained)
 {
   const std::string order_topic = topic_name(identity(), "order");
   const std::string instant_topic = topic_name(identity(), "instantActions");
+  if (retained && (topic == order_topic || topic == instant_topic)) {
+    // The broker kept it from an unknown time ago and hands it out again after
+    // every reconnect. The specification wants neither topic retained, and
+    // driving off because of it would surprise everybody.
+    orders_.report_malformed_message(
+      topic == order_topic ? "order" : "instantActions",
+      "retained message ignored; this topic must not be retained");
+    return;
+  }
   try {
     if (topic == order_topic) {
       const Order order = decode_order(payload);

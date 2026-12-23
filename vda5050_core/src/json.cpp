@@ -3,17 +3,56 @@
 
 #include "vda5050_core/json.hpp"
 
+#include <charconv>
 #include <cinttypes>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
+#include <system_error>
 
 namespace vda5050_core
 {
 
 namespace
 {
+
+/// Length of the UTF-8 character that starts at `pos`, or 0 if the bytes there
+/// are not valid UTF-8 (RFC 3629: no overlong forms, no surrogates, nothing
+/// above U+10FFFF).
+std::size_t utf8_length(std::string_view text, std::size_t pos)
+{
+  const auto byte = [&text](std::size_t i) -> unsigned {
+      return i < text.size() ? static_cast<unsigned char>(text[i]) : 0u;
+    };
+  const unsigned lead = byte(pos);
+  if (lead < 0x80) {
+    return 1;
+  }
+  std::size_t length = 0;
+  unsigned low = 0x80;   // the range allowed for the second byte
+  unsigned high = 0xBF;
+  if (lead >= 0xC2 && lead <= 0xDF) {
+    length = 2;
+  } else if (lead >= 0xE0 && lead <= 0xEF) {
+    length = 3;
+    low = lead == 0xE0 ? 0xA0 : low;
+    high = lead == 0xED ? 0x9F : high;
+  } else if (lead >= 0xF0 && lead <= 0xF4) {
+    length = 4;
+    low = lead == 0xF0 ? 0x90 : low;
+    high = lead == 0xF4 ? 0x8F : high;
+  } else {
+    return 0;
+  }
+  for (std::size_t i = 1; i < length; ++i) {
+    if (byte(pos + i) < low || byte(pos + i) > high) {
+      return 0;
+    }
+    low = 0x80;
+    high = 0xBF;
+  }
+  return length;
+}
 
 /// Recursive-descent parser over a string_view. One instance parses one document.
 class Parser
@@ -146,8 +185,8 @@ private:
 
   Json parse_number()
   {
-    // Validate the RFC 8259 grammar by hand; strtod alone would also accept
-    // "0x10", "inf", "nan" and leading '+', none of which are JSON.
+    // Validate the RFC 8259 grammar by hand; from_chars alone would also
+    // accept "inf", "nan" and "01", none of which are JSON.
     const std::size_t start = pos_;
     if (peek() == '-') {
       ++pos_;
@@ -182,9 +221,12 @@ private:
         ++pos_;
       }
     }
-    const std::string slice(text_.substr(start, pos_ - start));
-    const double value = std::strtod(slice.c_str(), nullptr);
-    if (!std::isfinite(value)) {
+    // from_chars, not strtod: strtod follows the locale of the program, and
+    // under a German one it reads "1.5" as 1.
+    double value = 0.0;
+    const std::from_chars_result result =
+      std::from_chars(text_.data() + start, text_.data() + pos_, value);
+    if (result.ec != std::errc()) {
       fail("number out of range");
     }
     return Json(value);
@@ -249,7 +291,13 @@ private:
         fail("unescaped control character in string");
       }
       if (c != '\\') {
-        out += c;
+        const std::size_t length = utf8_length(text_, pos_ - 1);
+        if (length == 0) {
+          --pos_;
+          fail("invalid UTF-8 in string");
+        }
+        out.append(text_.substr(pos_ - 1, length));
+        pos_ += length - 1;
         continue;
       }
       if (at_end()) {
@@ -299,7 +347,8 @@ private:
 void dump_string(const std::string & value, std::string & out)
 {
   out += '"';
-  for (const char c : value) {
+  for (std::size_t i = 0; i < value.size(); ++i) {
+    const char c = value[i];
     switch (c) {
       case '"': out += "\\\""; break;
       case '\\': out += "\\\\"; break;
@@ -313,8 +362,11 @@ void dump_string(const std::string & value, std::string & out)
           char buffer[8];
           std::snprintf(buffer, sizeof(buffer), "\\u%04x", static_cast<unsigned>(c));
           out += buffer;
+        } else if (const std::size_t length = utf8_length(value, i)) {
+          out.append(value, i, length);  // UTF-8 passes through unchanged
+          i += length - 1;
         } else {
-          out += c;  // UTF-8 bytes pass through unchanged
+          out += "\\ufffd";  // not UTF-8: the replacement character, so that others can read it
         }
     }
   }
@@ -332,7 +384,11 @@ void dump_number(double value, std::string & out)
   if (value == std::floor(value) && std::fabs(value) < 9.0e15) {
     std::snprintf(buffer, sizeof(buffer), "%" PRId64, static_cast<std::int64_t>(value));
   } else {
-    std::snprintf(buffer, sizeof(buffer), "%.17g", value);  // round-trips any double
+    // 17 digits round-trip any double. Like "%.17g", but with a decimal point
+    // in every locale.
+    const std::to_chars_result result = std::to_chars(
+      buffer, buffer + sizeof(buffer) - 1, value, std::chars_format::general, 17);
+    *result.ptr = '\0';
   }
   out += buffer;
 }

@@ -40,6 +40,11 @@ struct OrderManagerConfig
   /// Upper bound on State.errors. When exceeded the oldest entry is dropped,
   /// so a misbehaving master cannot grow the state message without limit.
   std::size_t max_errors{32};
+
+  /// Upper bound on the finished instant actions kept in State.actionStates,
+  /// for the same reason. Only a new order clears them otherwise, and a master
+  /// that asks an idle vehicle for its state every few seconds sends none.
+  std::size_t max_finished_instant_actions{32};
 };
 
 /// Implements order acceptance, node-by-node traversal, action scheduling,
@@ -141,6 +146,7 @@ private:
 
   // Instant actions
   void handle_instant_action(const Action & action);
+  void forget_old_instant_actions();
   void cancel_order(TrackedAction & tracked);
   void finish_cancel();
 
@@ -159,6 +165,8 @@ private:
   std::string order_id_;
   std::uint32_t order_update_id_{0};
   std::optional<std::string> zone_set_id_;
+  std::string order_content_;    ///< The accepted message without its header.
+  bool order_cancelled_{false};  ///< cancelOrder came for it: no more updates.
   std::string last_node_id_;
   std::uint32_t last_node_sequence_id_{0};
   std::deque<Node> nodes_;
