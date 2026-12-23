@@ -43,11 +43,7 @@ SIMULATOR="${SIMULATOR:-loopback}"
 NAV2_LAUNCH_DIR="$(ros2 pkg prefix nav2_bringup)/share/nav2_bringup/launch"
 if [ "$SIMULATOR" = "gazebo" ]; then
   NAV2_LAUNCH="tb3_simulation_launch.py"
-  NAV2_ARGS="headless:=True use_rviz:=False"
-  # Gazebo renders the lidar with OpenGL. Without a GPU that needs a virtual
-  # display and software rendering.
-  LAUNCH_WRAPPER="xvfb-run -a"
-  export LIBGL_ALWAYS_SOFTWARE=1
+  NAV2_ARGS="use_simulator:=False headless:=True use_rviz:=False"
   SCALE=4              # physics on a CI machine runs slower than real time
   NAV2_START_TIMEOUT=420
   TOLERANCE=0.5        # Nav2 goal tolerance (0.25 m) plus localisation error
@@ -55,7 +51,6 @@ else
   # The loopback launch file is named differently across Nav2 releases; find it.
   NAV2_LAUNCH="$(basename "$(ls "$NAV2_LAUNCH_DIR"/tb3_loopback* 2>/dev/null | head -n 1)")"
   NAV2_ARGS="use_rviz:=False"
-  LAUNCH_WRAPPER=""
   SCALE=1
   NAV2_START_TIMEOUT=180
   TOLERANCE=0.4
@@ -65,6 +60,7 @@ if [ -z "$NAV2_LAUNCH" ] || [ ! -f "$NAV2_LAUNCH_DIR/$NAV2_LAUNCH" ]; then
 fi
 LOG="$(mktemp)"
 NAV2_LOG="$(mktemp)"
+GAZEBO_LOG="$(mktemp)"
 HEADER='"headerId":1,"timestamp":"2026-01-01T00:00:00.000Z","version":"2.0.0","manufacturer":"acme","serialNumber":"amr-001"'
 
 # Waypoints (metres, map frame).
@@ -100,6 +96,8 @@ fail() {
   grep "^${PREFIX}/state " "$LOG" | tail -n 4 | cut -c1-900
   echo "---- last Nav2 log lines ----"
   tail -n 120 "$NAV2_LOG" | cut -c1-300
+  echo "---- last Gazebo log lines ----"
+  tail -n 40 "$GAZEBO_LOG" | cut -c1-300
   exit 1
 }
 
@@ -163,8 +161,21 @@ set_initial_pose() {
 }
 
 echo "== starting Nav2, simulator: ${SIMULATOR} (${NAV2_LAUNCH}) =="
+if [ "$SIMULATOR" = "gazebo" ]; then
+  # Nav2's launch file would start Gazebo while the world file is still being
+  # written. When Gazebo is quicker, it finds no file and ends, and Nav2 waits
+  # for ever. So the world is written first and Gazebo is started here.
+  SIM_SHARE="$(ros2 pkg prefix nav2_minimal_tb3_sim)/share/nav2_minimal_tb3_sim"
+  WORLD_SDF="$(mktemp --suffix=.sdf)"
+  xacro -o "$WORLD_SDF" headless:=True "$SIM_SHARE/worlds/tb3_sandbox.sdf.xacro" \
+    || fail "the world file could not be written"
+  # Gazebo renders the lidar with OpenGL. Without a GPU that needs a virtual
+  # display and software rendering.
+  LIBGL_ALWAYS_SOFTWARE=1 GZ_SIM_RESOURCE_PATH="$SIM_SHARE/models:$(dirname "$SIM_SHARE")" \
+    xvfb-run -a gz sim -r -s "$WORLD_SDF" >"$GAZEBO_LOG" 2>&1 & PIDS+=($!)
+fi
 # shellcheck disable=SC2086
-$LAUNCH_WRAPPER ros2 launch nav2_bringup "$NAV2_LAUNCH" $NAV2_ARGS >"$NAV2_LOG" 2>&1 &
+ros2 launch nav2_bringup "$NAV2_LAUNCH" $NAV2_ARGS >"$NAV2_LOG" 2>&1 &
 LAUNCH_PID=$!
 
 echo "waiting for Nav2 to become active..."

@@ -440,8 +440,9 @@ only test in which both halves of the repository run together. Real: the
 their own namespaces. Simulated by Gazebo: two TurtleBot3s in one world,
 each with a lidar that sees the other.
 
-1. Gazebo and both Nav2 stacks are started with Nav2's multi-robot launch
-   file; AMCL is told where each robot stands until both stacks are active
+1. Gazebo and both Nav2 stacks are started with
+   `vda5050_fleet/test/two_robots_launch.py`; AMCL is told where each robot
+   stands until both stacks are active
 2. two adapters and the fleet manager are started; the fleet manager must
    find both robots at their nodes
 3. five rounds of two tasks each: swap corners, swap back, a stop on the
@@ -458,20 +459,29 @@ one run Nav2 failed a goal; the fleet manager's recovery handled it and the
 test passed. The test prints such events as notes and does not fail on them:
 recovering from them is what is being tested.
 
-Run on a visible desktop with RViz, the same setup failed every time, and
-the cause is worth knowing. Nav2's multi-robot launch file bridges Gazebo's
-clock once per robot, so two processes publish the same clock. Their
-messages can arrive out of order; every node on simulation time then sees
-time jump back and empties its transform buffer. Headless, this happened
-between 0 and about 500 times in a run and Nav2 coped (one goal failed in
-one run and was recovered). With the desktop it happened thousands of
-times: Nav2 aborted goals at once, and after three failures in a row the
-fleet manager took each robot out of service, as designed. Nothing unsafe
-happened and no work got done. Two consequences here: the adapters in this
-test run on the wall clock, which they are indifferent to since they only
-ask for the latest transform; and the test has no viewing mode. A launch
-file with a single clock bridge would be the proper cure; it is on the
-roadmap.
+The launch file is our own because Nav2's
+`cloned_multi_tb3_simulation_launch.py`, which this test used at first, has
+two problems worth knowing:
+
+- **It starts Gazebo while the world file is still being written.** When
+  Gazebo is quicker, it finds no file and ends. Nothing notices: the robots
+  wait for a world to appear in, Nav2 waits for the robots, and after 20
+  minutes the test failed with "Nav2 did not become active". That happened in
+  CI in December 2026, before any program of this repository had been
+  started; delaying the world file by one second gives the same picture. Our
+  file writes the world first, and the launch ends if Gazebo does. Nav2's
+  launch file for one robot has the same fault, so `nav2_simulation_test.sh`
+  starts Gazebo itself.
+- **It bridges the simulation clock once per robot**, so two processes
+  publish the same clock. Their messages can arrive out of order; every node
+  on simulation time then sees time jump back and empties its transform
+  buffer. Headless, this happened between 0 and more than 1000 times in a
+  run. Often Nav2 coped. When it did not, and always on a visible desktop
+  with RViz, it aborted goals at once, and after three failures in a row the
+  fleet manager took the robot out of service, as designed. Nothing unsafe
+  happened and no work got done. Our file has one bridge for the clock; on
+  the machine where the test had failed for this reason it then passed, and
+  time never jumped back.
 
 The test also found two leaks in older test scripts, which only show when
 several tests run in one container (CI gives each its own): the adapter

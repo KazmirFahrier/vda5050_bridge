@@ -18,8 +18,7 @@ past each other. The script records where every robot says it is and
 fails if two ever come too close.
 
 Needs a sourced ROS 2 workspace with this repository built, Nav2 and
-nav2_minimal_tb3_sim. There is no window to watch: see the note on the
-simulation clock in docs/testing.md.
+nav2_minimal_tb3_sim. There is no window to watch.
 """
 
 import itertools
@@ -211,9 +210,14 @@ class Test:
 
     def swap(self, round_name, targets):
         tasks = [self.submit(node, robot) for robot, node in targets.items()]
-        self.wait(
-            f'{round_name}: both tasks are finished',
-            lambda: all(self.state_of(task) == 'FINISHED' for task in tasks), 300)
+
+        def finished():
+            states = [self.state_of(task) for task in tasks]
+            if 'FAILED' in states:  # it stays that way: do not wait for the time limit
+                self.fail(f'{round_name}: {dict(zip(tasks, states))}')
+            return all(state == 'FINISHED' for state in states)
+
+        self.wait(f'{round_name}: both tasks are finished', finished, 300)
         for robot, node in targets.items():
             if self.vehicle(robot).get('node') != node:
                 self.fail(f'{robot} is at {self.vehicle(robot).get("node")}, not at {node}')
@@ -233,10 +237,10 @@ class Test:
         time.sleep(1.0)
         self.watcher = Watcher()
 
-        robots = '; '.join(
-            f'{name}={{x: {x}, y: {y}, yaw: {yaw}}}' for name, (_, x, y, yaw) in ROBOTS.items())
-        launch = ['ros2', 'launch', 'nav2_bringup', 'cloned_multi_tb3_simulation_launch.py',
-                  f'robots:={robots}', 'autostart:=True', 'use_rviz:=False']
+        robots = json.dumps({name: pose for name, (_, *pose) in ROBOTS.items()})
+        launch = ['ros2', 'launch',
+                  os.path.join(os.path.dirname(os.path.abspath(__file__)), 'two_robots_launch.py'),
+                  f'robots:={robots}']
         env = dict(os.environ, LIBGL_ALWAYS_SOFTWARE='1')
         launch = ['xvfb-run', '-a'] + launch  # Gazebo renders the lidars with OpenGL
         print('== starting Gazebo and one Nav2 stack per robot ==', flush=True)
@@ -247,6 +251,8 @@ class Test:
         while len(active) < len(ROBOTS):
             if time.time() > deadline:
                 self.fail(f'Nav2 did not become active for all robots (active: {sorted(active)})')
+            if self.processes['simulation'].poll() is not None:
+                self.fail('the simulation ended while Nav2 was starting')
             for robot in ROBOTS:
                 if robot not in active:
                     # AMCL has to be told where the robot stands before Nav2 can start.
@@ -273,13 +279,8 @@ class Test:
             self.start('adapter_' + robot, [
                 'ros2', 'launch', 'vda5050_nav2_adapter', 'adapter.launch.py',
                 f'params_file:={params}', f'namespace:={robot}', f'serial_number:={robot}'])
-        # The adapters run on the wall clock on purpose. Nav2's multi-robot
-        # launch bridges the simulation clock once per robot; on a loaded
-        # machine the two streams interleave out of order, every node on
-        # simulation time sees time jump back and empties its transform
-        # buffer, and an adapter that has just lost its transforms cannot
-        # say where the robot is. The adapter only ever asks for the latest
-        # transform, so it does not need the simulation clock.
+        # The adapters run on the wall clock: they only ever ask for the latest
+        # transform, so they do not need the simulation clock.
         self.start('fleet_manager', [
             os.path.join(fleet_prefix, 'lib', 'vda5050_fleet', 'fleet_manager'),
             '--roadmap', roadmap, '--vehicle-radius', str(RADIUS),
