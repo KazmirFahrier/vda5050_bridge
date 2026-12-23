@@ -191,7 +191,7 @@ int main(int argc, char ** argv)
             session.on_disconnected();
             break;
           case vda5050_fleet::MqttEvent::Type::Message:
-            session.on_message(event.topic, event.payload);
+            session.on_message(event.topic, event.payload, event.retained);
             break;
         }
       }

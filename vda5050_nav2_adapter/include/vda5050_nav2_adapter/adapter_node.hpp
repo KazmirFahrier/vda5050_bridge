@@ -23,6 +23,7 @@
 #define VDA5050_NAV2_ADAPTER__ADAPTER_NODE_HPP_
 
 #include <chrono>
+#include <cstddef>
 #include <memory>
 #include <string>
 #include <vector>
@@ -94,6 +95,8 @@ private:
   std::chrono::steady_clock::time_point last_faults_time_{};
   std::chrono::steady_clock::time_point last_health_report_{};
   std::chrono::steady_clock::duration fault_timeout_{std::chrono::seconds(15)};
+
+  std::size_t dropped_messages_{0};  ///< Already reported in the log.
 
   std::string map_id_;
   std::string global_frame_;

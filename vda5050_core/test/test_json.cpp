@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include <clocale>
 #include <limits>
 #include <string>
 
@@ -69,6 +70,50 @@ TEST(Json, RejectsNumbersThatAreNotJson)
   EXPECT_THROW(Json::parse("0x10"), JsonParseError);
   EXPECT_THROW(Json::parse("NaN"), JsonParseError);
   EXPECT_THROW(Json::parse("1e999"), JsonParseError);  // overflows double
+  EXPECT_THROW(Json::parse("1e-999"), JsonParseError);  // too close to zero for one
+}
+
+TEST(Json, NumbersDoNotDependOnTheLocale)
+{
+  // Many programs call setlocale(LC_ALL, ""). Where the decimal sign is a
+  // comma, strtod("1.5") stops at the point and returns 1. Machines without
+  // any such locale skip the interesting part.
+  const char * chosen = nullptr;
+  for (const char * name : {"de_DE.UTF-8", "de_DE.utf8", "fr_FR.UTF-8", "de_DE"}) {
+    chosen = chosen != nullptr ? chosen : std::setlocale(LC_NUMERIC, name);
+  }
+  const double parsed = Json::parse("1.5").as_number();
+  const std::string written = Json(2.5).dump();
+  std::setlocale(LC_NUMERIC, "C");
+  EXPECT_DOUBLE_EQ(parsed, 1.5);
+  EXPECT_EQ(written, "2.5");
+}
+
+TEST(Json, AcceptsValidUtf8AndRefusesTheRest)
+{
+  // The first and last character of every length, and both sides of the gap
+  // where the surrogates are.
+  for (const std::string text : {"\x7F", "\xC2\x80", "\xDF\xBF", "\xE0\xA0\x80", "\xED\x9F\xBF",
+      "\xEE\x80\x80", "\xEF\xBF\xBF", "\xF0\x90\x80\x80", "\xF4\x8F\xBF\xBF"})
+  {
+    EXPECT_EQ(Json::parse("\"" + text + "\"").as_string(), text);
+    EXPECT_EQ(Json("a" + text + "b").dump(), "\"a" + text + "b\"");
+  }
+  // A lone continuation byte, a missing one, overlong forms, a surrogate,
+  // above U+10FFFF, bytes that never occur.
+  for (const std::string text : {"\x80", "\xC3", "\xC3(", "\xC0\xAF", "\xE0\x80\xAF", "\xE2\x82",
+      "\xED\xA0\x80", "\xF0\x80\x80\xAF", "\xF4\x90\x80\x80", "\xF5\x80\x80\x80", "\xFF"})
+  {
+    EXPECT_THROW(Json::parse("\"" + text + "\""), JsonParseError);
+    EXPECT_THROW(Json::parse("{\"" + text + "\":1}"), JsonParseError);
+  }
+}
+
+TEST(Json, NeverWritesWhatItWouldNotRead)
+{
+  // Texts from the robot's own software may contain anything.
+  EXPECT_EQ(Json("a\xFF" "b\xC3").dump(), R"("a\ufffdb\ufffd")");
+  EXPECT_EQ(Json::parse(Json("\xFF").dump()).as_string(), "\xEF\xBF\xBD");
 }
 
 TEST(Json, EnforcesNestingLimit)

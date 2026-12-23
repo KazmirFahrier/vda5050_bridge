@@ -5,7 +5,9 @@
 
 #include <mosquitto.h>
 
+#include <algorithm>
 #include <chrono>
+#include <iterator>
 #include <stdexcept>
 #include <utility>
 
@@ -106,15 +108,33 @@ void MqttClient::publish(const vda5050_core::MqttMessage & message)
 
 std::vector<MqttEvent> MqttClient::take_events()
 {
-  std::vector<MqttEvent> events;
+  std::deque<MqttEvent> events;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    events.swap(events_);
+  }
+  return {std::make_move_iterator(events.begin()), std::make_move_iterator(events.end())};
+}
+
+std::size_t MqttClient::dropped_messages()
+{
   std::lock_guard<std::mutex> lock(mutex_);
-  events.swap(events_);
-  return events;
+  return dropped_;
 }
 
 void MqttClient::push(MqttEvent event)
 {
   std::lock_guard<std::mutex> lock(mutex_);
+  if (events_.size() >= kMaxQueued) {
+    // Never a Connected or Disconnected: those are few, and each one counts.
+    const auto oldest = std::find_if(
+      events_.begin(), events_.end(),
+      [](const MqttEvent & queued) {return queued.type == MqttEvent::Type::Message;});
+    if (oldest != events_.end()) {
+      events_.erase(oldest);
+      ++dropped_;
+    }
+  }
   events_.push_back(std::move(event));
 }
 
@@ -131,13 +151,13 @@ void MqttClient::on_connect(struct mosquitto * client, void * self, int result_c
   for (const std::string & topic : transport->subscriptions_) {
     mosquitto_subscribe(client, nullptr, topic.c_str(), 0);
   }
-  transport->push(MqttEvent{MqttEvent::Type::Connected, "", ""});
+  transport->push(MqttEvent{MqttEvent::Type::Connected, "", "", false});
 }
 
 void MqttClient::on_disconnect(struct mosquitto *, void * self, int /*result_code*/)
 {
   static_cast<MqttClient *>(self)->push(
-    MqttEvent{MqttEvent::Type::Disconnected, "", ""});
+    MqttEvent{MqttEvent::Type::Disconnected, "", "", false});
 }
 
 void MqttClient::on_message(
@@ -147,7 +167,7 @@ void MqttClient::on_message(
     MqttEvent{
       MqttEvent::Type::Message, message->topic,
       std::string(static_cast<const char *>(message->payload),
-      static_cast<std::size_t>(message->payloadlen))});
+      static_cast<std::size_t>(message->payloadlen)), message->retain});
 }
 
 void MqttClient::on_publish(struct mosquitto *, void * self, int /*message_id*/)

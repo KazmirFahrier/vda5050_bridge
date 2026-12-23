@@ -57,7 +57,7 @@ struct SessionConfig
 /// Typical use by an adapter:
 ///   1. before connecting: register last_will() and subscribe to subscriptions()
 ///   2. when the broker accepts the connection: on_connected(now)
-///   3. for each incoming message: on_message(topic, payload)
+///   3. for each incoming message: on_message(topic, payload, retained)
 ///   4. robot events go to orders() directly
 ///   5. call tick(now) often (e.g. 20 Hz); it publishes whatever is due
 ///   6. before a clean disconnect: shutdown()
@@ -97,8 +97,10 @@ public:
 
   /// Route an incoming payload. Payloads that cannot be decoded, or that are
   /// addressed to another vehicle or protocol version, are reported to master
-  /// control as a validationError; they never throw.
-  void on_message(const std::string & topic, std::string_view payload);
+  /// control as a validationError; they never throw. So is a retained one:
+  /// pass the flag of the MQTT message, or a broker that was once given a
+  /// retained order will have it driven again after every reconnect.
+  void on_message(const std::string & topic, std::string_view payload, bool retained = false);
 
   /// Publish what is due: factsheet on request, state on change or when the
   /// interval has elapsed, visualization at its own rate.

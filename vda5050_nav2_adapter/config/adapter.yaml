@@ -22,6 +22,11 @@
     global_frame: "map"
     base_frame: "base_link"
     navigate_action: "navigate_to_pose"
+    # A drive is reported as failed when the action server has been gone this
+    # long. Keep it above activateAfterMs of BRIDGE-NAV-001 in the fault
+    # catalogue, so that the vehicle is held first and can drive on if Nav2
+    # comes back in time.
+    navigate_server_timeout_s: 5.0
     battery_topic: "battery_state"
     odometry_topic: "odom"
 

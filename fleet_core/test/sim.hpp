@@ -132,6 +132,9 @@ public:
   bool moving() const {return moving_;}
   void set_speed(double speed) {speed_ = speed;}
   void set_position(double x, double y) {x_ = x; y_ = y;}
+  /// Whether it knows where it is. If not, it reports the last known place and
+  /// says that it is not to be trusted, as the Nav2 adapter does.
+  void set_localized(bool localized) {localized_ = localized;}
   void fail_next_navigation() {fail_next_navigation_ = true;}
   /// Actions the vehicle has executed, in order (ids as sent by the fleet manager).
   const std::vector<std::string> & finished_actions() const {return finished_;}
@@ -155,6 +158,9 @@ private:
   bool failing_{false};
   bool fail_next_navigation_{false};
   bool connected_{false};
+  bool localized_{true};
+  double known_x_{0.0};  ///< The last place it was sure of.
+  double known_y_{0.0};
   std::map<std::string, std::pair<std::string, double>> running_actions_;
   std::vector<std::string> started_;
   std::size_t actions_started_{0};
@@ -167,9 +173,24 @@ public:
   World(fleet_core::Roadmap roadmap, fleet_core::FleetConfig config, WorldOptions options = {})
   : presence_tolerance_(config.attach_tolerance + 1e-6), options_(options),
     random_(options.seed), radius_(config.vehicle_radius),
-    fleet_(std::move(roadmap), std::move(config), *this, [this] {return wall_clock();}) {}
+    roadmap_(std::move(roadmap)), config_(std::move(config))
+  {
+    restart_fleet_manager();
+  }
 
-  fleet_core::FleetManager & fleet() {return fleet_;}
+  /// The fleet manager; another object after restart_fleet_manager().
+  fleet_core::FleetManager & fleet() {return *fleet_;}
+  /// End the fleet manager without a word and start it again, as after a
+  /// crash. It knows nothing; the broker gives it the retained messages.
+  void restart_fleet_manager()
+  {
+    fleet_ = std::make_unique<fleet_core::FleetManager>(
+      roadmap_, config_, *this, [this] {return wall_clock();});
+    to_fleet_.clear();
+    for (const auto & [topic, payload] : retained_) {
+      post(to_fleet_, topic, payload, false);
+    }
+  }
   const WorldOptions & options() const {return options_;}
   double time() const {return time_;}
   TimePoint now() const
@@ -189,7 +210,7 @@ public:
     const std::string & serial, const std::string & node_id, bool connect = true)
   {
     const fleet_core::MapNode & node =
-      fleet_.roadmap().node(*fleet_.roadmap().find_node(node_id));
+      fleet_->roadmap().node(*fleet_->roadmap().find_node(node_id));
     vehicles_.push_back(std::make_unique<SimVehicle>(*this, serial, node.x, node.y));
     if (connect) {
       vehicles_.back()->connect(now());
@@ -230,8 +251,12 @@ public:
     post(to_vehicles_, message.topic, message.payload, message.qos == 0);
     ++messages_to_vehicles_;
   }
-  void post_to_fleet(const std::string & topic, const std::string & payload, bool lossy)
+  void post_to_fleet(
+    const std::string & topic, const std::string & payload, bool lossy, bool retain)
   {
+    if (retain) {
+      retained_[topic] = payload;
+    }
     for (auto it = lose_next_.begin(); it != lose_next_.end(); ++it) {
       if (topic.find(*it) != std::string::npos) {
         lose_next_.erase(it);
@@ -259,9 +284,9 @@ public:
     while (!to_fleet_.empty() && to_fleet_.front().due <= time_) {
       const Envelope message = to_fleet_.front();
       to_fleet_.pop_front();
-      fleet_.on_message(message.topic, message.payload, now());
+      fleet_->on_message(message.topic, message.payload, now());
     }
-    fleet_.tick(now());
+    fleet_->tick(now());
     watch();
   }
   void run_for(double seconds)
@@ -285,7 +310,7 @@ public:
   }
   bool all_tasks_over()
   {
-    for (const fleet_core::TaskView & task : fleet_.tasks()) {
+    for (const fleet_core::TaskView & task : fleet_->tasks()) {
       if (task.state == fleet_core::TaskState::Queued ||
         task.state == fleet_core::TaskState::Assigned)
       {
@@ -320,7 +345,7 @@ private:
 
   void watch()
   {
-    const fleet_core::Roadmap & map = fleet_.roadmap();
+    const fleet_core::Roadmap & map = fleet_->roadmap();
     // 1. Distance, from the true positions.
     for (std::size_t i = 0; i < vehicles_.size(); ++i) {
       for (std::size_t j = i + 1; j < vehicles_.size(); ++j) {
@@ -335,13 +360,13 @@ private:
       }
     }
     // 2. Claims, from the fleet manager's books.
-    const std::vector<fleet_core::VehicleView> views = fleet_.vehicles();
-    const std::vector<std::vector<fleet_core::ResourceId>> claims = fleet_.claims();
+    const std::vector<fleet_core::VehicleView> views = fleet_->vehicles();
+    const std::vector<std::vector<fleet_core::ResourceId>> claims = fleet_->claims();
     for (std::size_t i = 0; i < claims.size(); ++i) {
       for (std::size_t j = i + 1; j < claims.size(); ++j) {
         for (const fleet_core::ResourceId a : claims[i]) {
           for (const fleet_core::ResourceId b : claims[j]) {
-            if (fleet_.conflicts().conflict(a, b)) {
+            if (fleet_->conflicts().conflict(a, b)) {
               violate(
                 "conflicting claims: " + views[i].serial_number + " holds " +
                 map.resource_name(a) + ", " + views[j].serial_number + " holds " +
@@ -400,7 +425,10 @@ private:
   std::vector<std::string> lose_next_;
   std::vector<std::string> lose_next_out_;
   std::vector<vda5050_core::Order> orders_;
-  fleet_core::FleetManager fleet_;
+  std::map<std::string, std::string> retained_;
+  fleet_core::Roadmap roadmap_;
+  fleet_core::FleetConfig config_;
+  std::unique_ptr<fleet_core::FleetManager> fleet_;
 };
 
 inline vda5050_core::Identity identity_of(const std::string & serial)
@@ -438,7 +466,7 @@ inline SimVehicle::SimVehicle(World & world, const std::string & serial, double 
 inline void SimVehicle::publish(const vda5050_core::MqttMessage & message)
 {
   if (connected_) {
-    world_.post_to_fleet(message.topic, message.payload, message.qos == 0);
+    world_.post_to_fleet(message.topic, message.payload, message.qos == 0, message.retain);
   }
 }
 
@@ -447,7 +475,7 @@ inline void SimVehicle::drop_connection()
   connected_ = false;
   session_.on_disconnected();
   const vda5050_core::MqttMessage will = session_.last_will();
-  world_.post_to_fleet(will.topic, will.payload, false);
+  world_.post_to_fleet(will.topic, will.payload, false, will.retain);
 }
 
 inline void SimVehicle::step(double dt, TimePoint now)
@@ -495,11 +523,15 @@ inline void SimVehicle::step(double dt, TimePoint now)
       ++it;
     }
   }
+  if (localized_) {
+    known_x_ = x_;
+    known_y_ = y_;
+  }
   vda5050_core::AgvPosition position;
-  position.x = x_;
-  position.y = y_;
+  position.x = known_x_;
+  position.y = known_y_;
   position.map_id = world_.fleet().roadmap().map_id();
-  position.position_initialized = true;
+  position.position_initialized = localized_;
   session_.orders().set_position(position);
   session_.tick(now);
 }

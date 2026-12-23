@@ -116,6 +116,7 @@ int main(int argc, char ** argv)
     const Clock::time_point started = Clock::now();
     Clock::time_point next_status = started;
     Clock::time_point wake = started;
+    std::size_t dropped = 0;
     while (stop_requested == 0) {
       const Clock::time_point now = Clock::now();
       for (const vda5050_fleet::MqttEvent & event : client.take_events()) {
@@ -129,7 +130,12 @@ int main(int argc, char ** argv)
             std::cout << "connection to the broker lost" << std::endl;
             break;
           case vda5050_fleet::MqttEvent::Type::Message:
-            if (event.topic == command_topic) {
+            if (event.topic == command_topic && event.retained) {
+              // Kept by the broker from some earlier time. It would be carried
+              // out again after every restart.
+              std::cout << "ignored a retained command; do not publish commands with the "
+                "retain flag" << std::endl;
+            } else if (event.topic == command_topic) {
               client.publish(
                 {api + "/response", fleet_core::handle_command(fleet, event.payload, now), 1,
                   false});
@@ -139,6 +145,11 @@ int main(int argc, char ** argv)
             }
             break;
         }
+      }
+      if (client.dropped_messages() != dropped) {
+        std::cout << "too slow for the traffic: " << client.dropped_messages() - dropped <<
+          " messages thrown away unread" << std::endl;
+        dropped = client.dropped_messages();
       }
       fleet.tick(now);
       for (const fleet_core::FleetEvent & event : fleet.take_events()) {

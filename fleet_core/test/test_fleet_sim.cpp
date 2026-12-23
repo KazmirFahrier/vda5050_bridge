@@ -111,9 +111,10 @@ TEST(FleetSim, ActionsAtStopsAreExecutedInOrder)
   EXPECT_TRUE(view.state == TaskState::Finished);
   EXPECT_EQ(view.stops_done, 3u);
   ASSERT_EQ(vehicle.finished_actions().size(), 3u);
-  EXPECT_EQ(vehicle.finished_actions()[0], "task1-stop0-action0");
-  EXPECT_EQ(vehicle.finished_actions()[1], "task1-stop1-action0");
-  EXPECT_EQ(vehicle.finished_actions()[2], "task1-stop1-action1");
+  // The ids begin with the time at which the fleet manager was started.
+  EXPECT_EQ(vehicle.finished_actions()[0], "fleet-1795824000000-task1-stop0-action0");
+  EXPECT_EQ(vehicle.finished_actions()[1], "fleet-1795824000000-task1-stop1-action0");
+  EXPECT_EQ(vehicle.finished_actions()[2], "fleet-1795824000000-task1-stop1-action1");
   EXPECT_EQ(node_of(world, "v1"), "A");
   expect_clean(world);
 }

@@ -4,9 +4,9 @@
 
 | What | Result | Where it runs |
 |---|---|---|
-| `vda5050_core` unit tests | 123 tests, 98.8 % line coverage | GitHub Actions: GCC and Clang with sanitizers (real GoogleTest), and colcon on ROS 2 Jazzy |
+| `vda5050_core` unit tests | 131 tests, 98.8 % line coverage | GitHub Actions: GCC and Clang with sanitizers (real GoogleTest), and colcon on ROS 2 Jazzy |
 | `fault_core` unit tests | 54 tests, 98 % line coverage | Same as above |
-| `fleet_core` unit tests | 91 tests, 97 % line coverage, among them a simulated fleet with independent monitors and seeded soak tests | Same as above |
+| `fleet_core` unit tests | 97 tests, 97 % line coverage, among them a simulated fleet with independent monitors and seeded soak tests | Same as above |
 | Fleet system test | Passes | GitHub Actions: the fleet manager program, a real Mosquitto broker, four vehicle processes |
 | `fault_gateway` unit tests | 37 tests of the HTTP layer and the JSON conversion | `colcon test` (pytest) |
 | Fault management system test | Passes | ROS 2 Jazzy container: fault manager, adapter, gateway, real Mosquitto broker, rosbag2, fake Nav2 |
@@ -41,18 +41,18 @@ bash src/vda5050_bridge/vda5050_nav2_adapter/test/integration_test.sh
 
 ## What exists
 
-123 unit tests in eight suites:
+131 unit tests in eight suites:
 
 | Suite | Tests | What it pins down |
 |---|---|---|
-| `Json` | 15 | Scalars, nesting, string escapes incl. surrogate pairs, malformed inputs, numbers that are not JSON, nesting limit, error offset, deterministic output, round trip |
+| `Json` | 18 | Scalars, nesting, string escapes incl. surrogate pairs, malformed inputs incl. bytes that are not UTF-8, numbers written with a point whatever the locale, numbers that are not JSON, nesting limit, error offset, deterministic output, round trip |
 | `Codec` | 14 | Full order decode, both spellings of `allowedDeviation`, error messages naming the bad field, instant actions (current and legacy key), state encoding incl. every schema-required field, empty state, connection, visualization, factsheet required fields |
 | `CodecMaster` | 8 | The master control side: an order and instant actions encoded here are decoded by the vehicle side unchanged; a state and a connection message from the vehicle side are decoded here unchanged; wrong types are named |
 | `Header` | 3 | Topic names, ISO 8601 formatting incl. pre-1970, per-topic header counters |
 | `OrderValidator` | 9 | Each graph rule, plus "all problems reported, not just the first" |
-| `OrderManagerTest` | 57 | The state machine (below) |
+| `OrderManagerTest` | 61 | The state machine (below) |
 | `OrderManagerReentrancy` | 1 | Ports that report results synchronously from inside the call |
-| `SessionTest` | 16 | MQTT behaviour (below) |
+| `SessionTest` | 17 | MQTT behaviour (below) |
 
 `OrderManagerTest` by area:
 
@@ -63,13 +63,14 @@ bash src/vda5050_bridge/vda5050_nav2_adapter/test/integration_test.sh
   unsupported action, non-automatic operating mode, state reset on new order,
   bounded error list
 - **Updates**: stop at end of base, release horizon, update while driving,
-  replace horizon with another route, duplicate, stale, non-stitching, update
-  after completion
+  replace horizon with another route, duplicate, the same ids on a different
+  order, stale, non-stitching, update after completion, update of a cancelled
+  order
 - **Actions**: HARD / SOFT / NONE semantics, ordering, actions on later nodes,
   edge actions, horizon actions, failure, late reports, order active while a
   NONE action runs
 - **Instant actions**: cancel while driving / standing / idle, new order after
-  cancel, redelivery, pause and resume, state request, factsheet request,
+  cancel, redelivery, forgetting old ones, pause and resume, state request, factsheet request,
   custom and unsupported instant actions
 - **Faults**: navigation failure halts until cancelled, malformed message
   report, telemetry mirroring
@@ -82,6 +83,8 @@ bash src/vda5050_bridge/vda5050_nav2_adapter/test/integration_test.sh
 - Order and instant-action payloads are routed; state follows on the next tick
 - State is published on change, otherwise only when the interval elapses
 - Undecodable payloads become `validationError` and never throw
+- Orders and instant actions that the broker had kept (retain flag) are not
+  carried out
 - Messages for another vehicle or another major protocol version are refused;
   a different minor version is accepted
 - Nothing is published while disconnected; progress made offline is reported
@@ -244,12 +247,41 @@ switched off once:
 | The order rule always says yes (moves are granted in any order) | Five tests failed: the head-on meeting at the siding, the corridor case, the test with message loss, and both soak tests. Vehicles locked each other in and tasks never finished |
 | The claims rule is skipped (a move is granted whatever others hold) | Nine tests failed, each with the monitors reporting conflicting claims or vehicles too close |
 
+The fixes made after a later review of the whole project (next section) were
+each taken out again as well: thirteen changes, and for each of them at least
+one test named in the table below failed.
+
 These are spot checks, not systematic mutation testing.
 
 AddressSanitizer also found one real defect during development, in a test
 rather than in the library: a reference was kept into a temporary JSON document
 (`last_state().find("errors")->as_array()`), a use-after-free that passed
 silently without the sanitizer. It was fixed by keeping the document alive.
+
+### What a later review found
+
+Reading everything again with the question "what if this message is old,
+late, or refused?" turned up defects that all the tests above had passed over.
+Most have the same shape: the tests used a fleet manager that had never been
+restarted, and a Nav2 that always answered.
+
+| Defect | Now tested by |
+|---|---|
+| After a restart the fleet manager counted its orders from `fleet-1` again. The vehicle took the new order for a copy of its last one and ignored it, or refused it; the fleet manager read the old progress as new and reported the task finished without the vehicle having moved | `TheNextTaskIsCarriedOutWhateverTheLastOneWas`, `WhatIsReportedAsFinishedAfterARestartHasBeenDone`, the system test |
+| A refused order counted as confirmed when the ids in the state were the same or higher | `AnOrderRefusedAsOutdatedIsNotTakenForConfirmed` |
+| The same ids with different content were ignored as a duplicate, without an error | `SameIdsOnADifferentOrderAreReported`, `ADuplicateMayHaveANewHeader` |
+| A vehicle moving when the fleet manager was restarted was booked at the node it was passing | `WhatIsReportedAsFinishedAfterARestartHasBeenDone` (seed 30) |
+| A vehicle that had lost its position was still sent orders | `AVehicleThatLosesItsPositionGetsNoOrdersUntilItHasOneAgain`, `AVehicleStoppedWithoutAPositionKeepsWhatItHoldsUntilItHasOne` |
+| Progress was taken from the `sequenceId` alone, whatever node name came with it | `ANodeOfItsOrderWithTheNumberOfAnotherOneIsNotBelieved` |
+| Orders and commands that the broker had kept were carried out after a restart, possibly days later | `RetainedOrdersAndInstantActionsAreNotCarriedOut`, the integration test, the system test |
+| An order cancelled before Nav2 had answered the goal request could be driven all the same | The integration test |
+| Nav2 dying during a drive left the vehicle "driving" for ever | The integration test |
+| An update to an order that was being cancelled was accepted; with an action in it the vehicle stayed busy for ever | `ACancelledOrderCannotBeExtended` |
+| `lastNodeId` was not updated when a drive ended while the order was being cancelled | `CancelCompletesEvenIfTheLegFinishesFirst` |
+| Finished instant actions stayed in the state for ever, so every state message grew | `FinishedInstantActionsAreForgottenOldestFirst` |
+| Numbers were read and written with the decimal separator of the process's locale | `NumbersDoNotDependOnTheLocale` |
+| Text that is not UTF-8 was passed on and made messages that other JSON parsers refuse | `AcceptsValidUtf8AndRefusesTheRest`, `NeverWritesWhatItWouldNotRead` |
+| The queue between the MQTT thread and the program had no limit | No test; checked once by hand with 25,000 messages |
 
 ## The fault management tests
 
@@ -307,13 +339,15 @@ positions, the roadmap's geometry and the list of what each vehicle holds:
 The second and third together imply the first, with margin. They are checked
 separately because they fail earlier and say why.
 
-**Tests of what goes wrong** (`test_fleet_robustness.cpp`, 33 tests). One
+**Tests of what goes wrong** (`test_fleet_robustness.cpp`, 39 tests). One
 per failure: a lost first state, a vehicle that never says where it is, a
 vehicle appearing on a granted route, vehicles switched on too close, a
 vehicle on a foreign order, off the roadmap, on an edge, in manual mode, a
 vehicle that forgets its order, lost orders, an offline vehicle, failed
-drives, failed and unsupported actions, cancelled tasks, a fault hold. Each
-asserts the specific reaction and that the monitors stayed silent.
+drives, failed and unsupported actions, cancelled tasks, a fault hold, a lost
+position, a progress report that does not fit the order, a restart of the
+fleet manager. Each asserts the specific reaction and that the monitors stayed
+silent.
 
 **Soak tests.** `FleetSoak` generates scenarios from a seed: one of four map
 kinds, one to six vehicles with speeds between 0.5 and 1.5 m/s, two to nine
@@ -321,21 +355,24 @@ tasks with one or two stops arriving over 30 s, network delay of 20 to
 120 ms, and 10 % message loss in every third scenario. The second test adds
 a fault every ten seconds on average during the first minute (a dropped
 connection, a failing drive, a change of speed, a hold, a fatal error, a
-cancelled task) and, afterwards, an operator who puts failed vehicles back
-into service.
+lost position, a cancelled task) and, afterwards, an operator who puts failed
+vehicles back into service. The third restarts the fleet manager at a random
+moment and gives the new one four tasks.
 
 Pass means the monitors were silent, no plan failed the check, and at the
-end no task was open. Without faults, every task must have finished.
+end no task was open. Without faults, every task must have finished. After a
+restart, a vehicle must also have carried out the action of every task that is
+reported as finished: the fleet manager's word is not taken for it.
 
-The suite runs 40 and 25 scenarios (a second in a Release build, under a
-minute with sanitizers). The same binary runs more:
+The suite runs 40, 25 and 30 scenarios (about a second in a Release build,
+about a minute with sanitizers). The same binary runs more:
 
 ```bash
 cmake -S fleet_core -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build
 FLEET_SOAK_SCENARIOS=20000 ./build/fleet_core_tests
 ```
 
-Result on the code as merged, one run:
+Result on the code as first merged, one run:
 
 | | Scenarios | Tasks | Finished | Monitor violations | Tasks left open |
 |---|---|---|---|---|---|
@@ -375,7 +412,9 @@ processes dying. The script starts a Mosquitto broker, `fleet_manager` and
 four `sim_vehicle` processes on the demo roadmap, and then:
 
 1. waits until all four vehicles are found at their nodes
-2. sends a task to a node that does not exist and expects a refusal
+2. checks that an order and a task that were left on the broker with the
+   retain flag are not carried out, and sends a task to a node that does not
+   exist and expects a refusal
 3. submits eight tasks that cross each other and waits until all are finished
 4. cancels a task while its vehicle drives; the vehicle must end at a node,
    usable
@@ -385,7 +424,10 @@ four `sim_vehicle` processes on the demo roadmap, and then:
 6. starts that vehicle again where it stood; it is found on its edge, sent
    on, and finishes its task
 7. checks the counters (eleven tasks finished, no plan failed the check)
-8. stops the fleet manager and expects its `OFFLINE`
+8. kills the fleet manager and starts it again, three times, and gives it one
+   task each time; the vehicle must really be at the node when the task is
+   reported as finished
+9. stops the fleet manager and expects its `OFFLINE`
 
 Throughout, it records each vehicle's position from the `visualization`
 topic (10 Hz) and fails if two were ever closer than two radii minus 0.25 m
@@ -443,8 +485,8 @@ behind that blocked the next Nav2 from starting. Both now clean up.
 through its launch file.
 
 - **Real:** the adapter node, a Mosquitto broker, tf2, the ROS 2 action protocol.
-- **Fake:** Nav2 (`fake_nav2_server.py` succeeds every goal after 4 s) and the
-  robot pose (a static transform at the origin).
+- **Fake:** Nav2 (`fake_nav2_server.py` succeeds every goal after 4 s unless it
+  is cancelled) and the robot pose (a static transform at the origin).
 
 Message flow: `ONLINE` on connect; a state message; the tf2 pose in
 `visualization`; `stateRequest`; an order N0 -> N1 driven through the action
@@ -453,12 +495,20 @@ sent on the ROS status topic returned to master control (the request topic's
 content is not inspected); a malformed order reported as `validationError`;
 the factsheet on request.
 
+Then two things that go wrong with Nav2:
+
+| Event | What the test does | What it checks |
+|---|---|---|
+| Cancelled at once | Pauses the vehicle, sends it an order, then `stopPause` and `cancelOrder` in one message, so that the goal is sent and withdrawn before Nav2 can answer | The fake server got the goal and was told to cancel it; the state shows the vehicle standing at N1 |
+| Nav2 dies | Kills the fake server during a drive | The drive is reported as a `navigationError`, and the order can be cancelled |
+
 Connection events:
 
 | Event | What the test does | What it checks |
 |---|---|---|
 | Broker outage | Kills the broker while a leg is being driven, waits for the leg to finish offline, starts a new broker | The vehicle reconnects by itself, announces `ONLINE`, and its state reports the leg finished at N2 with no errors. The broker's log shows one connect and no `CONNECTIONBROKEN` afterwards |
 | Clean stop | SIGINT to the node | `OFFLINE` is published; the last will is not |
+| Retained order | Publishes an order with the retain flag to the connected vehicle, which carries it out; the broker keeps it | After the next start the vehicle refuses it with a `validationError` |
 | Crash | Starts the node again, then SIGKILL | The broker publishes the last will, `CONNECTIONBROKEN` |
 | Lifecycle | Starts the node with `autostart:=false` and drives it with `ros2 lifecycle set`, as a lifecycle manager would | `configure` alone does not connect; `activate` gives `ONLINE`; `deactivate` gives `OFFLINE`; a second activate/deactivate cycle works; after `cleanup`, `configure` and `activate` work again; SIGINT while active gives `OFFLINE` |
 
@@ -547,9 +597,9 @@ problems, none of which the earlier stand-in-header syntax check could have:
 
 | Job | Result |
 |---|---|
-| Standalone CMake, GCC, Debug, ASan + UBSan, `-Werror`, real GoogleTest | 123/123 pass, example passes; `fault_core` 54/54 pass; `fleet_core` 91/91 pass |
-| Standalone CMake, Clang, same flags | 123/123 pass, example passes; `fault_core` 54/54 pass; `fleet_core` 91/91 pass |
-| colcon on `ros:jazzy`, all eight packages | builds with no warnings; 123/123, 54/54, 91/91 and the gateway's 37 pass; all linters pass |
+| Standalone CMake, GCC, Debug, ASan + UBSan, `-Werror`, real GoogleTest | 131/131 pass, example passes; `fault_core` 54/54 pass; `fleet_core` 97/97 pass |
+| Standalone CMake, Clang, same flags | 131/131 pass, example passes; `fault_core` 54/54 pass; `fleet_core` 97/97 pass |
+| colcon on `ros:jazzy`, all eight packages | builds with no warnings; 131/131, 54/54, 97/97 and the gateway's 37 pass; all linters pass |
 | Fleet system test, Release build, real Mosquitto broker | passes |
 | Schema conformance, 2.0.0 and 2.1.0 | passes |
 | Coverage of `vda5050_core`, `fault_core`, `fleet_core` | 98.8 %, 98 %, 97 % lines |

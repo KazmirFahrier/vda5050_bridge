@@ -7,6 +7,7 @@
 #include <cmath>
 #include <utility>
 
+#include "vda5050_core/codec.hpp"
 #include "vda5050_core/order_validator.hpp"
 
 namespace vda5050_core
@@ -31,6 +32,14 @@ std::string join(const std::vector<std::string> & parts)
     out += part;
   }
   return out;
+}
+
+/// What the order says, without the header that differs in every message.
+std::string content_of(const Order & order)
+{
+  Order bare = order;
+  bare.header = Header();
+  return encode_order(bare);
 }
 
 }  // namespace
@@ -92,6 +101,20 @@ void OrderManager::handle_order(const Order & order)
   if (order.order_update_id == order_update_id_) {
     // MQTT QoS and broker reconnects can redeliver. Processing the same order
     // twice must have no effect (idempotency), so this is silently ignored.
+    // The same ids on a different order are another matter: that is a master
+    // that has lost count, and it has to be told that nobody will drive this.
+    if (content_of(order) != order_content_) {
+      reject_order(
+        order, error_type::kOrderUpdate,
+        "orderUpdateId " + std::to_string(order.order_update_id) + " of order '" +
+        order.order_id + "' was already used for a different order");
+    }
+    return;
+  }
+  if (order_cancelled_) {
+    reject_order(
+      order, error_type::kOrderUpdate,
+      "order '" + order.order_id + "' has been cancelled and cannot be extended");
     return;
   }
 
@@ -123,6 +146,8 @@ void OrderManager::accept_new_order(const Order & order)
   order_id_ = order.order_id;
   order_update_id_ = order.order_update_id;
   zone_set_id_ = order.zone_set_id;
+  order_content_ = content_of(order);
+  order_cancelled_ = false;
 
   // A new order starts with a clean slate: old action states and errors go.
   errors_.clear();
@@ -161,6 +186,7 @@ void OrderManager::accept_order_update(const Order & order)
 
   order_update_id_ = order.order_update_id;
   zone_set_id_ = order.zone_set_id;
+  order_content_ = content_of(order);
 
   mark_changed();
   advance();
@@ -365,15 +391,16 @@ void OrderManager::on_navigation_succeeded()
     return;  // stale result, e.g. delivered after a cancel already completed
   }
   driving_ = false;
-  if (cancelling_) {
-    finish_cancel();
-    return;
-  }
   // The target node is now behind the vehicle, together with the edge to it.
+  // This also holds if a cancelOrder came too late to stop it on the way.
   last_node_id_ = nodes_.front().node_id;
   last_node_sequence_id_ = nodes_.front().sequence_id;
   nodes_.pop_front();
   edges_.pop_front();
+  if (cancelling_) {
+    finish_cancel();
+    return;
+  }
   mark_changed();
   advance();
 }
@@ -439,6 +466,7 @@ void OrderManager::handle_instant_action(const Action & action)
 
   // Decide this before the action itself is tracked.
   const bool order_active = has_active_order();
+  forget_old_instant_actions();
 
   ActionState state;
   state.action_id = action.action_id;
@@ -500,8 +528,22 @@ void OrderManager::handle_instant_action(const Action & action)
   }
 }
 
+void OrderManager::forget_old_instant_actions()
+{
+  const auto over = [](const TrackedAction & tracked) {
+      return tracked.scope == Scope::Instant && is_terminal(tracked.state.action_status);
+    };
+  // One is about to be added, so make room for it.
+  auto count = static_cast<std::size_t>(std::count_if(actions_.begin(), actions_.end(), over));
+  while (count > 0 && count >= config_.max_finished_instant_actions) {
+    actions_.erase(std::find_if(actions_.begin(), actions_.end(), over));  // the oldest
+    --count;
+  }
+}
+
 void OrderManager::cancel_order(TrackedAction & cancel_action)
 {
+  order_cancelled_ = true;
   cancel_action_id_ = cancel_action.action.action_id;
   cancel_action.state.action_status = ActionStatus::Running;
 

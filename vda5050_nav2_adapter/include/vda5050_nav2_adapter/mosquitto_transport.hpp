@@ -13,6 +13,8 @@
 #define VDA5050_NAV2_ADAPTER__MOSQUITTO_TRANSPORT_HPP_
 
 #include <condition_variable>
+#include <cstddef>
+#include <deque>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -31,6 +33,7 @@ struct TransportEvent
   Type type;
   std::string topic;    // Message only
   std::string payload;  // Message only
+  bool retained{false};  // Message only: the broker had it in store
 };
 
 class MosquittoTransport : public vda5050_core::MqttTransport
@@ -73,6 +76,10 @@ public:
   /// Hand over everything that happened since the last call.
   std::vector<TransportEvent> take_events();
 
+  /// How many messages were thrown away since the start because nobody
+  /// called take_events() for so long that the queue was full.
+  std::size_t dropped_messages();
+
 private:
   static void on_connect(struct mosquitto *, void * self, int result_code);
   static void on_disconnect(struct mosquitto *, void * self, int result_code);
@@ -80,13 +87,18 @@ private:
   static void on_publish(struct mosquitto *, void * self, int message_id);
   void push(TransportEvent event);
 
+  /// Upper bound on the queue. A vehicle gets a few messages a second at most.
+  /// When it is full the oldest message goes: it is the one that matters least.
+  static constexpr std::size_t kMaxQueued = 1000;
+
   Options options_;
   struct mosquitto * client_{nullptr};
   bool loop_running_{false};
   std::vector<std::string> subscriptions_;
 
   std::mutex mutex_;
-  std::vector<TransportEvent> events_;
+  std::deque<TransportEvent> events_;
+  std::size_t dropped_{0};
   int in_flight_{0};  ///< Publishes accepted by the client but not yet sent/acknowledged.
   std::condition_variable in_flight_changed_;
 };

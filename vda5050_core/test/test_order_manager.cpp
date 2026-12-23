@@ -294,6 +294,22 @@ TEST_F(OrderManagerTest, ErrorListIsBounded)
   EXPECT_EQ(state.errors.back().error_description, "bad payload 9");  // newest kept
 }
 
+TEST_F(OrderManagerTest, FinishedInstantActionsAreForgottenOldestFirst)
+{
+  OrderManagerConfig config;
+  config.max_finished_instant_actions = 3;
+  OrderManager small(navigation, actions, config);
+  small.handle_instant_actions(instant("beep", "pick"));  // the robot is busy with this one
+  for (int i = 0; i < 10; ++i) {
+    small.handle_instant_actions(instant("s" + std::to_string(i), "stateRequest"));
+  }
+  const State state = small.snapshot();
+  ASSERT_EQ(state.action_states.size(), 4u);
+  EXPECT_EQ(state.action_states[0].action_id, "beep");  // not finished, so not forgotten
+  EXPECT_EQ(state.action_states[1].action_id, "s7");
+  EXPECT_EQ(state.action_states[3].action_id, "s9");
+}
+
 // --------------------------------------------------------- order updates ----
 
 TEST_F(OrderManagerTest, StopsAtEndOfBaseAndRequestsMore)
@@ -369,6 +385,38 @@ TEST_F(OrderManagerTest, DuplicateOrderIsIgnoredSilently)
   EXPECT_TRUE(manager.snapshot().errors.empty());
   EXPECT_EQ(navigation.goals.size(), 1u);
   EXPECT_FALSE(manager.consume_state_changed());
+}
+
+TEST_F(OrderManagerTest, SameIdsOnADifferentOrderAreReported)
+{
+  // What a master does that starts counting from 1 again after a restart.
+  manager.handle_order(make_order("o1", 0, 2, 2));
+  manager.on_navigation_succeeded();  // N1, done
+  Order other = make_order("o1", 0, 3, 3, 1);
+  manager.handle_order(other);
+
+  EXPECT_EQ(navigation.goals.size(), 1u);  // not driven
+  const State state = manager.snapshot();
+  ASSERT_EQ(state.errors.size(), 1u);
+  EXPECT_EQ(state.errors[0].error_type, error_type::kOrderUpdate);
+  ASSERT_EQ(state.errors[0].error_references.size(), 2u);
+  EXPECT_EQ(state.errors[0].error_references[0].reference_value, "o1");
+  EXPECT_EQ(state.errors[0].error_references[1].reference_value, "0");
+}
+
+TEST_F(OrderManagerTest, ADuplicateMayHaveANewHeader)
+{
+  Order order = make_order("o1", 0, 3, 3);
+  manager.handle_order(order);
+  order.header.header_id = 77;
+  order.header.timestamp = "2026-01-01T00:00:09.000Z";
+  manager.handle_order(order);
+  EXPECT_TRUE(manager.snapshot().errors.empty());
+
+  Order update = make_order("o1", 1, 2, 2, 2);
+  manager.handle_order(update);
+  manager.handle_order(update);
+  EXPECT_TRUE(manager.snapshot().errors.empty());
 }
 
 TEST_F(OrderManagerTest, RejectsStaleUpdate)
@@ -611,8 +659,37 @@ TEST_F(OrderManagerTest, CancelCompletesEvenIfTheLegFinishesFirst)
   EXPECT_TRUE(status_of("c1") == ActionStatus::Finished);
   EXPECT_TRUE(state.node_states.empty());
   EXPECT_FALSE(state.driving);
+  EXPECT_EQ(state.last_node_id, "N1");  // it did get there
+  EXPECT_EQ(state.last_node_sequence_id, 2u);
   EXPECT_EQ(navigation.goals.size(), 1u);  // did not carry on to N2
   EXPECT_FALSE(manager.has_active_order());
+}
+
+TEST_F(OrderManagerTest, ACancelledOrderCannotBeExtended)
+{
+  manager.handle_order(make_order("o1", 0, 3, 2));  // base ends at N1
+  manager.handle_instant_actions(instant("c1", "cancelOrder"));
+
+  // While the vehicle is still stopping. With an action in it, such an update
+  // used to leave the vehicle busy for ever.
+  Order update = make_order("o1", 1, 2, 2, 1);
+  update.nodes[1].actions.push_back(make_action("a1", "drop", BlockingType::Hard));
+  manager.handle_order(update);
+  EXPECT_TRUE(has_error(error_type::kOrderUpdate));
+  manager.on_navigation_failed("goal cancelled");
+  EXPECT_FALSE(manager.has_active_order());
+
+  // And afterwards, starting where the vehicle stands.
+  manager.handle_order(make_order("o1", 1, 2, 2, 0));
+  EXPECT_EQ(navigation.goals.size(), 1u);
+  EXPECT_FALSE(manager.has_active_order());
+  EXPECT_EQ(manager.snapshot().order_update_id, 0u);
+
+  // A new order is welcome.
+  manager.handle_order(make_order("o2", 0, 2, 2));
+  EXPECT_EQ(manager.snapshot().order_id, "o2");
+  manager.handle_order(make_order("o2", 1, 2, 2, 1));
+  EXPECT_EQ(manager.snapshot().order_update_id, 1u);
 }
 
 TEST_F(OrderManagerTest, SecondCancelWhileOneIsInProgressFails)

@@ -408,7 +408,7 @@ ros2 service call /faults/acknowledge fault_msgs/srv/AcknowledgeFault '{code: BU
 | Level | What | Where |
 |---|---|---|
 | `fault_core` unit tests | 54 tests in five suites: each transition of the state machine, debounce at the exact millisecond, flicker, latching, watchdog, unknown codes, queries, limits, restart, file damage, rotation, mapping to VDA 5050 | GCC and Clang with sanitizers; colcon |
-| `vda5050_core` unit tests | External errors and the fault hold in the order state machine (6 of its 115 tests) | Same |
+| `vda5050_core` unit tests | External errors and the fault hold in the order state machine (6 of its 131 tests) | Same |
 | `fault_gateway` unit tests | 37 tests: 7 of the JSON conversion, 30 of the HTTP layer over real sockets (routes, validation, token, cross-site requests, event stream, replay, slow and vanished clients) | colcon (`pytest`) |
 | System test | All nodes together with a real broker; see below | colcon job in CI |
 

@@ -222,6 +222,26 @@ TEST_F(SessionTest, UndecodablePayloadBecomesValidationErrorInState)
   EXPECT_TRUE(navigation.goals.empty());
 }
 
+TEST_F(SessionTest, RetainedOrdersAndInstantActionsAreNotCarriedOut)
+{
+  session.on_connected(t0);
+  session.on_message(kOrderTopic, order_json("o1"), true);
+  session.on_message(kInstantTopic, instant_json("p1", "startPause"), true);
+
+  EXPECT_TRUE(navigation.goals.empty());
+  const State state = session.orders().snapshot();
+  EXPECT_EQ(state.order_id, "");
+  EXPECT_FALSE(state.paused);
+  ASSERT_EQ(state.errors.size(), 2u);  // master control is told why nothing happens
+  EXPECT_EQ(state.errors[0].error_type, "validationError");
+
+  session.on_message("uagv/v2/acme/amr-001/other", "x", true);  // not ours: no comment
+  EXPECT_EQ(session.orders().snapshot().errors.size(), 2u);
+
+  session.on_message(kOrderTopic, order_json("o1"));  // the same, sent properly
+  EXPECT_EQ(navigation.goals.size(), 1u);
+}
+
 TEST_F(SessionTest, MessageForAnotherVehicleIsRefused)
 {
   session.on_connected(t0);

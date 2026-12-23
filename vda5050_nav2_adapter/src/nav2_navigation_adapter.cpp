@@ -12,9 +12,9 @@ namespace vda5050_nav2_adapter
 Nav2NavigationAdapter::Nav2NavigationAdapter(
   rclcpp_lifecycle::LifecycleNode & node, const std::string & action_name,
   const std::string & global_frame, ResultCallback on_result,
-  PositionProvider current_position)
+  PositionProvider current_position, std::chrono::steady_clock::duration server_timeout)
 : node_(node), global_frame_(global_frame), on_result_(std::move(on_result)),
-  current_position_(std::move(current_position))
+  current_position_(std::move(current_position)), server_timeout_(server_timeout)
 {
   client_ = rclcpp_action::create_client<NavigateToPose>(
     node_.get_node_base_interface(), node_.get_node_graph_interface(),
@@ -81,6 +81,12 @@ void Nav2NavigationAdapter::send_goal()
   options.goal_response_callback =
     [this, generation](const GoalHandle::SharedPtr & handle) {
       if (generation != generation_) {
+        // Cancelled or paused while the request was on its way. There was
+        // nothing to cancel by name then; now there is, and the robot is
+        // about to drive.
+        if (handle) {
+          cancel_goal(handle);
+        }
         return;
       }
       if (!handle) {
@@ -109,20 +115,32 @@ void Nav2NavigationAdapter::send_goal()
           break;
       }
     };
+  goal_open_ = true;
   client_->async_send_goal(goal, options);
+}
+
+void Nav2NavigationAdapter::cancel_goal(const GoalHandle::SharedPtr & handle)
+{
+  try {
+    client_->async_cancel_goal(handle);
+  } catch (const rclcpp_action::exceptions::UnknownGoalHandleError &) {
+    // It has ended in the meantime, which is just as good.
+  }
 }
 
 void Nav2NavigationAdapter::cancel()
 {
   if (goal_handle_) {
     // The CANCELED result callback reports back once Nav2 has stopped the robot.
-    client_->async_cancel_goal(goal_handle_);
+    cancel_goal(goal_handle_);
     return;
   }
   // No accepted goal (paused, or the goal request is still in flight): there
   // is nothing whose result we could wait for, so invalidate and report now.
+  // A goal still in flight is cancelled when Nav2's answer to it arrives.
+  // Cancelling all goals here instead would do nothing if that request were
+  // handled first, and could hit the next goal if it were handled late.
   ++generation_;
-  client_->async_cancel_all_goals();
   finish(false, "goal cancelled");
 }
 
@@ -130,12 +148,12 @@ void Nav2NavigationAdapter::pause()
 {
   // NavigateToPose has no pause. Cancel the goal but keep the target, and
   // bump the generation so the resulting CANCELED is not reported as a failure.
+  // A goal request still in flight is dealt with as in cancel().
   ++generation_;
+  goal_open_ = false;
   if (goal_handle_) {
-    client_->async_cancel_goal(goal_handle_);
+    cancel_goal(goal_handle_);
     goal_handle_.reset();
-  } else {
-    client_->async_cancel_all_goals();  // covers a goal request still in flight
   }
 }
 
@@ -153,7 +171,35 @@ void Nav2NavigationAdapter::finish(bool success, const std::string & reason)
   }
   target_.reset();
   goal_handle_.reset();
+  goal_open_ = false;
   on_result_(success, reason);
+}
+
+void Nav2NavigationAdapter::check_server(std::chrono::steady_clock::time_point now)
+{
+  if (client_->action_server_is_ready()) {
+    server_missing_since_.reset();
+    if (abandoned_goal_) {
+      // Only the connection was gone, so the old goal may still be running.
+      cancel_goal(abandoned_goal_);
+      abandoned_goal_.reset();
+    }
+    return;
+  }
+  if (!goal_open_) {
+    server_missing_since_.reset();
+    return;
+  }
+  if (!server_missing_since_) {
+    server_missing_since_ = now;
+  }
+  if (now - *server_missing_since_ < server_timeout_) {
+    return;
+  }
+  server_missing_since_.reset();
+  ++generation_;
+  abandoned_goal_ = goal_handle_;
+  finish(false, "the Nav2 action server has disappeared");
 }
 
 }  // namespace vda5050_nav2_adapter

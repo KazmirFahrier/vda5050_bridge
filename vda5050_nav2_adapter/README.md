@@ -126,8 +126,11 @@ checks what the vehicle publishes:
 | Instant action `pick` | Accepted and started (`INITIALIZING`); a `FINISHED` report sent on `~/action_status` reaches master control. The content of `~/action_request` is not inspected |
 | Malformed order | Reported as `validationError` |
 | `factsheetRequest` | Factsheet published |
+| Order cancelled before Nav2 has answered the goal request | The goal is cancelled as soon as Nav2 has accepted it; the robot does not drive on |
+| Nav2 killed during a drive | The drive is reported as failed (`navigationError`); the order can be cancelled |
 | Broker killed during an order, then restarted | Vehicle reconnects by itself; `ONLINE`; state reports the leg that finished offline; no `CONNECTIONBROKEN` after the reconnect |
 | SIGINT | `OFFLINE` published; last will not triggered |
+| Order with the retain flag | Carried out when it is sent to a connected vehicle. Refused with a `validationError` when the broker hands it to a vehicle that has just been restarted |
 | SIGKILL | Broker publishes the last will, `CONNECTIONBROKEN` |
 | Lifecycle driven from outside (`autostart:=false`, `ros2 lifecycle set`) | `configure` does not connect; `activate` gives `ONLINE`; `deactivate` gives `OFFLINE`; a repeat cycle works; `cleanup` then `configure` and `activate` work |
 

@@ -195,7 +195,8 @@ public:
   std::optional<TaskId> submit(const TaskRequest & request, TimePoint now);
 
   /// Cancel a task. A running task is stopped with cancelOrder; the vehicle
-  /// halts at its next node. False if the task is unknown or already over.
+  /// halts where it is, and if that is on an edge it is then sent on to the
+  /// end of it. False if the task is unknown or already over.
   bool cancel(TaskId task, TimePoint now);
 
   /// Put a vehicle that was taken out of service back into use.
@@ -236,6 +237,7 @@ private:
   void track_progress(Vehicle & vehicle, TimePoint now);
   void track_task(Vehicle & vehicle, TimePoint now);
   void check_order_feedback(Vehicle & vehicle, TimePoint now);
+  bool progress_fits(const Vehicle & vehicle) const;
   void resynchronize(Vehicle & vehicle, const std::string & why, TimePoint now);
   void finish_resynchronization(Vehicle & vehicle, TimePoint now);
   void update_availability(Vehicle & vehicle, TimePoint now);
@@ -262,6 +264,10 @@ private:
   ConflictTable conflicts_;
   vda5050_core::MqttTransport & transport_;
   vda5050_core::HeaderFactory::Clock clock_;
+  /// First part of every orderId and actionId: "fleet-" and the start time in
+  /// milliseconds. The counters below start from 1 in every run, but vehicles
+  /// remember the ids of the run before.
+  std::string id_prefix_;
 
   std::vector<std::unique_ptr<Vehicle>> vehicles_;
   std::deque<Task> tasks_;

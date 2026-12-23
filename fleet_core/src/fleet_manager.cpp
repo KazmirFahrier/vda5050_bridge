@@ -55,6 +55,33 @@ bool clean_idle(const State & state)
   return idle(state) && state.node_states.empty() && state.edge_states.empty();
 }
 
+/// It reports coordinates but says that they are not to be trusted.
+bool position_lost(const State & state)
+{
+  return state.agv_position && !state.agv_position->position_initialized;
+}
+
+/// The error with which the vehicle refused exactly this order message.
+const vda5050_core::Error * find_rejection(
+  const State & state, const std::string & order_id, std::uint32_t update_id)
+{
+  for (const vda5050_core::Error & error : state.errors) {
+    bool same_order = false;
+    bool same_update = false;
+    for (const vda5050_core::ErrorReference & reference : error.error_references) {
+      same_order = same_order ||
+        (reference.reference_key == "orderId" && reference.reference_value == order_id);
+      same_update = same_update ||
+        (reference.reference_key == "orderUpdateId" &&
+        reference.reference_value == std::to_string(update_id));
+    }
+    if (same_order && same_update) {
+      return &error;
+    }
+  }
+  return nullptr;
+}
+
 /// Split "<interface>/<version>/<manufacturer>/<serial>/<topic>".
 bool split_topic(const std::string & topic, std::vector<std::string> & parts)
 {
@@ -185,7 +212,11 @@ FleetManager::FleetManager(
     roadmap_,
     2.0 * config_.vehicle_radius +
     std::max(config_.safety_margin, 2.0 * config_.attach_tolerance)),
-  transport_(transport), clock_(std::move(clock)) {}
+  transport_(transport), clock_(std::move(clock)),
+  id_prefix_(
+    "fleet-" + std::to_string(
+      std::chrono::duration_cast<std::chrono::milliseconds>(
+        clock_().time_since_epoch()).count()) + "-") {}
 
 FleetManager::~FleetManager() = default;
 
@@ -343,14 +374,16 @@ void FleetManager::on_state(Vehicle & vehicle, const State & state, TimePoint no
   check_order_feedback(vehicle, now);
   track_progress(vehicle, now);
   track_task(vehicle, now);
-  locate(vehicle, now);
 
   if (!vehicle.needs_resync && !vehicle.journey_open && !vehicle.pending && !clean_idle(state)) {
     // Busy with something it was not given, as far as the books say: an
     // order from before, or one that was believed lost and arrived late.
+    // Looked at before its place: it is on the move, and the node it happens
+    // to be at is not where it will stop.
     resynchronize(vehicle, "vehicle is busy without an order from here", now);
   }
-  if (vehicle.needs_resync && !vehicle.pending && clean_idle(state)) {
+  locate(vehicle, now);
+  if (vehicle.needs_resync && !vehicle.pending && clean_idle(state) && !position_lost(state)) {
     finish_resynchronization(vehicle, now);
   }
   update_availability(vehicle, now);
@@ -359,7 +392,8 @@ void FleetManager::on_state(Vehicle & vehicle, const State & state, TimePoint no
 void FleetManager::finish_resynchronization(Vehicle & vehicle, TimePoint now)
 {
   // The vehicle has come to rest. Where? A cancelled vehicle stops where it
-  // is, which may be in the middle of an edge.
+  // is, which may be in the middle of an edge. One that has lost its position
+  // cannot say, so this waits until it can; it keeps all it holds until then.
   const State & state = vehicle.state;
   std::optional<GrantedMove> underway;
   if (!vehicle.committed.empty() && vehicle.committed.front().sent) {
@@ -563,7 +597,18 @@ void FleetManager::check_order_feedback(Vehicle & vehicle, TimePoint now)
   const std::string & serial = vehicle.identity.serial_number;
 
   if (vehicle.pending) {
-    if (state.order_id == vehicle.order_id && state.order_update_id >= vehicle.pending->update_id) {
+    // First of all: has it been refused? The ids in the state alone do not
+    // tell. They are those of the order the vehicle has, and it may refuse
+    // this one because it takes it for an old copy of that.
+    if (const vda5050_core::Error * error =
+      find_rejection(state, vehicle.order_id, vehicle.pending->update_id))
+    {
+      event(now, "order_rejected", serial, error->error_type + ": " + error->error_description);
+      vehicle.pending.reset();  // refused: it will not be carried out
+      resynchronize(vehicle, "order rejected", now);
+      return;
+    }
+    if (state.order_id == vehicle.order_id && state.order_update_id == vehicle.pending->update_id) {
       // Confirmed: the vehicle now knows everything granted so far.
       for (GrantedMove & move : vehicle.committed) {
         move.sent = true;
@@ -574,24 +619,6 @@ void FleetManager::check_order_feedback(Vehicle & vehicle, TimePoint now)
         task->reached += vehicle.pending->start_stops;
       }
       vehicle.pending.reset();
-    } else {
-      for (const vda5050_core::Error & error : state.errors) {
-        bool same_order = false;
-        bool same_update = false;
-        for (const vda5050_core::ErrorReference & reference : error.error_references) {
-          same_order = same_order ||
-            (reference.reference_key == "orderId" && reference.reference_value == vehicle.order_id);
-          same_update = same_update ||
-            (reference.reference_key == "orderUpdateId" &&
-            reference.reference_value == std::to_string(vehicle.pending->update_id));
-        }
-        if (same_order && same_update) {
-          event(now, "order_rejected", serial, error.error_type + ": " + error.error_description);
-          vehicle.pending.reset();  // refused: it will not be carried out
-          resynchronize(vehicle, "order rejected", now);
-          return;
-        }
-      }
     }
   }
 
@@ -605,6 +632,14 @@ void FleetManager::check_order_feedback(Vehicle & vehicle, TimePoint now)
   if (state.order_id != vehicle.order_id) {
     event(now, "order_lost", serial, "vehicle reports order '" + state.order_id + "'");
     resynchronize(vehicle, "vehicle is on another order", now);
+    return;
+  }
+  if (!progress_fits(vehicle)) {
+    event(
+      now, "order_mismatch", serial,
+      "vehicle reports node '" + state.last_node_id + "' with sequenceId " +
+      std::to_string(state.last_node_sequence_id) + ", which is another node of its order");
+    resynchronize(vehicle, "vehicle is not where its order says", now);
     return;
   }
   for (const vda5050_core::Error & error : state.errors) {
@@ -635,10 +670,24 @@ void FleetManager::check_order_feedback(Vehicle & vehicle, TimePoint now)
   }
 }
 
+bool FleetManager::progress_fits(const Vehicle & vehicle) const
+{
+  // The sequenceId says how far along its order a vehicle is, the nodeId says
+  // where that is. The first alone is only a number that any order has.
+  for (const GrantedMove & move : vehicle.committed) {
+    if (move.sent && move.sequence_to == vehicle.state.last_node_sequence_id) {
+      return roadmap_.node(move.to).id == vehicle.state.last_node_id;
+    }
+  }
+  return true;
+}
+
 void FleetManager::track_progress(Vehicle & vehicle, TimePoint now)
 {
   (void)now;
-  if (!vehicle.journey_open || vehicle.state.order_id != vehicle.order_id) {
+  if (!vehicle.journey_open || vehicle.state.order_id != vehicle.order_id ||
+    !progress_fits(vehicle))
+  {
     return;
   }
   Task * task = find_task(vehicle.task);
@@ -750,7 +799,7 @@ void FleetManager::send_cancel(Vehicle & vehicle, TimePoint now)
   message.header = vehicle.headers.next("instantActions");
   vda5050_core::Action cancel;
   cancel.action_type = "cancelOrder";
-  cancel.action_id = "fleet-cancel-" + std::to_string(vehicle.index) + "-" +
+  cancel.action_id = id_prefix_ + "cancel-" + std::to_string(vehicle.index) + "-" +
     std::to_string(++vehicle.cancel_count);
   cancel.blocking_type = vda5050_core::BlockingType::Hard;
   message.actions.push_back(cancel);
@@ -767,7 +816,7 @@ void FleetManager::send_state_request(Vehicle & vehicle, TimePoint now)
   message.header = vehicle.headers.next("instantActions");
   vda5050_core::Action request;
   request.action_type = "stateRequest";
-  request.action_id = "fleet-state-" + std::to_string(vehicle.index) + "-" +
+  request.action_id = id_prefix_ + "state-" + std::to_string(vehicle.index) + "-" +
     std::to_string(++vehicle.cancel_count);
   request.blocking_type = vda5050_core::BlockingType::None;
   message.actions.push_back(request);
@@ -823,6 +872,10 @@ void FleetManager::update_availability(Vehicle & vehicle, TimePoint now)
     reason = "stopped away from the roadmap";
   } else if (vehicle.node < 0) {
     reason = "not at a node of the roadmap";
+  } else if (position_lost(state)) {
+    // Its place in the books is where it was last seen, and it keeps that, so
+    // that the others stay away. But it is not sent anywhere.
+    reason = "position lost";
   } else if (vehicle.needs_resync) {
     reason = "being brought to a halt";
   } else if (!automatic) {
@@ -877,11 +930,12 @@ std::optional<TaskId> FleetManager::submit(const TaskRequest & request, TimePoin
   }
   task.id = next_task_id_++;
   task.sequence = task.id;
-  // Action ids must be unique for the vehicle; the task and stop make them so.
+  // Action ids must be unique for the vehicle; the run, the task and the stop
+  // make them so.
   for (std::size_t k = 0; k < task.request.stops.size(); ++k) {
     for (std::size_t a = 0; a < task.request.stops[k].actions.size(); ++a) {
-      const std::string id = "task" + std::to_string(task.id) + "-stop" + std::to_string(k) +
-        "-action" + std::to_string(a);
+      const std::string id = id_prefix_ + "task" + std::to_string(task.id) + "-stop" +
+        std::to_string(k) + "-action" + std::to_string(a);
       task.request.stops[k].actions[a].action_id = id;
       task.action_ids[k].push_back(id);
     }
@@ -1301,7 +1355,7 @@ void FleetManager::send_order(Vehicle & vehicle, TimePoint now)
   vda5050_core::Order order;
   if (!vehicle.journey_open) {
     vehicle.journey_open = true;
-    vehicle.order_id = "fleet-" + std::to_string(next_order_number_++);
+    vehicle.order_id = id_prefix_ + std::to_string(next_order_number_++);
     vehicle.order_update_id = 0;
     vehicle.stitch_node = vehicle.node;
     vehicle.stitch_sequence = 0;
@@ -1410,7 +1464,7 @@ void FleetManager::tick(TimePoint now)
       }
     }
     if (vehicle->needs_resync && !vehicle->pending && vehicle->has_state &&
-      clean_idle(vehicle->state))
+      clean_idle(vehicle->state) && !position_lost(vehicle->state))
     {
       finish_resynchronization(*vehicle, now);
     }
