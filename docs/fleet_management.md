@@ -208,9 +208,20 @@ most flexible and make every vehicle stop at every node.
 
 **Confirmation.** The transport is MQTT with QoS 0, as the standard
 prescribes, so an order can be lost. The fleet manager considers an order
-received when the vehicle's state shows its `orderId` and `orderUpdateId`.
-Until then it sends the same order again every two seconds (the vehicle
-ignores an order it already has) and grants nothing new to that vehicle.
+received when the vehicle's state shows its `orderId` and `orderUpdateId`,
+and no error that refuses exactly this order. Errors are looked at first,
+because the ids in a state are those of the order the vehicle has, which is
+not always the one that was sent. Until then the fleet manager sends the same
+order again every two seconds (the vehicle ignores an order it already has)
+and grants nothing new to that vehicle.
+
+**Ids.** An `orderId` is `fleet-<start time>-<number>`, where the start time
+is that of the fleet manager in milliseconds. A vehicle remembers its last
+order even when the fleet manager has been restarted and does not: with a
+plain counter, the first order after a restart would look like a repetition
+of the first order before it. Action ids are made the same way. The scheme
+relies on the clock of the computer: if that is set back, an id can come up
+twice.
 
 **Replanning** happens when something changes: a task arrives or ends, a
 vehicle appears or becomes unusable, a stop is done. And every two seconds
@@ -228,6 +239,8 @@ the new plan starts where the granted moves end.
 | A vehicle reports a navigation failure | Counts it, cancels the order, waits until the vehicle stands, replans. After three in a row the vehicle is taken out of service and its task fails; an operator puts it back with `resetVehicle` |
 | An action fails | The task fails. The vehicle is stopped and is free for other work |
 | The vehicle rejects an order | Reported; the vehicle is stopped and brought back into step |
+| A vehicle reports a node of its order with the `sequenceId` of another | Not believed: reported (`order_mismatch`), and the vehicle is stopped and brought back into step |
+| A vehicle loses its position (`positionInitialized` is false) | It gets no new orders and keeps everything it holds, so the others stay away. What it was granted before, it may still drive. When it has come to rest, bringing it back into step waits until it knows where it is |
 | A task is cancelled while the vehicle drives | `cancelOrder`. The vehicle stops where it is, possibly on an edge; it keeps that edge and both its ends and gets an order to the end of the edge, whose first node allows for the distance already covered |
 | A task ends while its order is still on the way to the vehicle | The order cannot be called back, and a cancellation overtaking it would do nothing. It is sent until the vehicle has it and cancelled then. Meanwhile the vehicle keeps what it was granted |
 | A vehicle is paused, in manual mode, or reports a fatal error | Unusable until that ends; its task waits |
@@ -237,8 +250,9 @@ the new plan starts where the granted moves end.
 | Two vehicles are switched on closer together than the clearance | Neither is moved; the rest of the fleet is planned around both. Somebody has to move one by hand |
 | A vehicle is found standing on an edge (for example after a restart of the fleet manager) | If nobody else holds the edge or its ends, it gets them and an order to the end of the edge. Otherwise it waits |
 | A vehicle stands away from every node and edge | Unusable until it is at a node |
+| The broker has kept a command (it was sent with the retain flag) | Ignored: nobody knows how old it is |
 | The planner returns a plan that fails the check | The plan is dropped, counted and reported. Everybody keeps what they have |
-| The fleet manager is restarted | It starts with no memory. Vehicles in the middle of an order are stopped and brought to a node, then work continues. Tasks that were queued are gone; whoever submitted them must do so again |
+| The fleet manager is restarted | It starts with no memory, and its orders carry ids that no vehicle has seen before. Vehicles in the middle of an order are stopped and brought to a node, then work continues. Tasks that were queued are gone; whoever submitted them must do so again |
 
 Every one of these is an event with a name (`navigation_failed`,
 `claim_conflict`, `vehicle_recovering`, ...), published and printed.
@@ -433,7 +447,7 @@ These are the things to know before trusting this with real vehicles.
 
 ## Evidence
 
-**Unit tests** (`fleet_core`, 91 tests, 97 % line coverage, run under
+**Unit tests** (`fleet_core`, 97 tests, 97 % line coverage, run under
 AddressSanitizer and UBSan with GCC and Clang):
 
 - roadmap and conflict geometry; the single-vehicle planner; each stage of
@@ -455,19 +469,22 @@ test:
 - presence: every vehicle within what it holds
 
 Nearly every row of the table in
-[When things go wrong](#when-things-go-wrong) has a named test here. Two do
-not: a vehicle that is merely slow (covered by the soak tests, where every
-vehicle has its own speed), and a plan that fails the check (no test can make
-the planner produce one).
+[When things go wrong](#when-things-go-wrong) has a named test here. Three
+do not: a vehicle that is merely slow (covered by the soak tests, where every
+vehicle has its own speed), a command that the broker has kept (covered by the
+system test), and a plan that fails the check (no test can make the planner
+produce one).
 
 **Soak tests.** Random maps (grids, a corridor with a siding, one-way
 loops), one to six vehicles of different speeds, tasks arriving over time,
 network delay and, in every third scenario, 10 % message loss. A second
 variant injects a fault every ten seconds on average for the first minute:
 connections dropped, drives failing, vehicles slowed or held, fatal errors,
-tasks cancelled. Pass means: the monitors stayed silent, no plan failed the
+positions lost, tasks cancelled. A third restarts the fleet manager at a
+random moment and checks that what the new one reports as finished has been
+done by a vehicle. Pass means: the monitors stayed silent, no plan failed the
 check, and no task was left unfinished (without faults) or hanging (with
-faults). The test suite runs 40 and 25 scenarios. The same tests run any
+faults). The test suite runs 40, 25 and 30 scenarios. The same tests run any
 number:
 
 ```bash
@@ -494,6 +511,8 @@ robots hold.
 **System test** (`vda5050_fleet/test/fleet_system_test.py`, in CI): the
 `fleet_manager` program, a real Mosquitto broker and four `sim_vehicle`
 processes. Eleven tasks; one is cancelled under way; one vehicle process is
-killed in the middle of a task and started again where it stood. The script
+killed in the middle of a task and started again where it stood. Then the
+fleet manager is killed and started again before each of three more tasks, and
+the vehicle must really be where the task ended. The script
 records every vehicle's position ten times a second and fails if two come
 closer than they may.

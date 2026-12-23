@@ -162,6 +162,8 @@ Consequences:
 | Payload is not valid JSON / wrong types | `DecodeError` thrown by codec; adapter reports `validationError` |
 | Order breaks graph rules | Rejected, `validationError`, running order untouched |
 | Order arrives while busy / wrong position / bad update | Rejected with `orderError`, `noRouteError`, `orderUpdateError` |
+| Same `orderId` and `orderUpdateId` as the current order, other content | Rejected with `orderUpdateError` |
+| Order or instant actions that the broker had kept (retain flag) | Not carried out, `validationError` |
 | Navigation fails | `FATAL` `navigationError`; vehicle halts and waits for `cancelOrder`. No automatic retry |
 | Action fails | `WARNING` `actionError`; order continues |
 | Late or unknown result events | Ignored |
@@ -178,7 +180,7 @@ plus the node that wires them:
 | Class | Role |
 |---|---|
 | `AdapterNode` | Lifecycle node. `configure` builds everything without I/O; `activate` registers the last will, connects and starts a 20 Hz timer; `deactivate` publishes `OFFLINE` and disconnects; `cleanup` destroys. The timer drains MQTT events, refreshes the pose from tf2, and calls `Session::tick()` |
-| `Nav2NavigationAdapter` | `NavigationPort` over `nav2_msgs/action/NavigateToPose`. A generation counter makes results from replaced or paused goals harmless |
+| `Nav2NavigationAdapter` | `NavigationPort` over `nav2_msgs/action/NavigateToPose`. A generation counter makes results from replaced or paused goals harmless. Reports a drive as failed when the action server disappears |
 | `MosquittoTransport` | `MqttTransport` over libmosquitto: asynchronous connect, automatic reconnect with backoff, resubscribe on every connect, clean session |
 | `TopicActionHandler` | `ActionPort` that forwards actions as JSON on ROS topics, so other nodes implement pick/drop/charge without recompiling the bridge |
 

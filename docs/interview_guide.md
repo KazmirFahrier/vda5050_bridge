@@ -15,7 +15,7 @@ as the rest; interviewers probe exactly there.
 > no ROS dependency: it decodes orders, validates them, runs a state machine
 > that walks the route node by node, schedules actions by their blocking type,
 > handles cancel and pause, and decides what goes out over MQTT and when. It has
-> 123 unit tests that run in milliseconds, with 98.8 % line coverage, and its
+> 131 unit tests that run in milliseconds, with 98.8 % line coverage, and its
 > messages validate against the official VDA 5050 JSON schemas. A ROS 2 lifecycle node attaches it to
 > Nav2 and an MQTT broker.
 
@@ -34,8 +34,9 @@ outage. The parsers are fuzzed and the code passes the ROS 2 linters.
    one idempotent `advance()` that works out the next step. That removes the
    "missing transition" class of bugs (ADR-004).
 3. **One production concern.** Input comes from the network, so the JSON parser
-   is strict and depth-limited, duplicate deliveries are harmless, and the
-   error list is bounded (ADR-003, 010, 011).
+   is strict and depth-limited, duplicate deliveries are harmless, and
+   the lists and queues that a peer could fill have limits (ADR-003, 010, 011,
+   015).
 
 ## Questions about the protocol
 
@@ -48,7 +49,8 @@ stops at the end of the base. See `advance_once()` step 2.
 **How do you tell a new order from an update?**
 By `orderId`. Different id: new order, accepted only if the vehicle is idle and
 standing on the first node. Same id: compare `orderUpdateId`. Lower is stale and
-rejected, equal is a duplicate and ignored, higher is an update, which must
+rejected, equal is a duplicate and ignored, unless the content differs: then the
+sender has reused an id and gets an error. Higher is an update, which must
 start at the last node of the current base. See `handle_order()`.
 
 **Why must an update start at the end of the current base?**
@@ -107,7 +109,9 @@ stretch now assigned to another vehicle. Local recovery belongs inside Nav2
 
 **How do you avoid unbounded growth or abuse from a bad master?**
 Depth-limited parser, structural checks with field-path errors, rejection that
-never disturbs the running order, bounded error list, idempotent handling.
+never disturbs the running order, idempotent handling, and limits on the error
+list (32), the finished instant actions (32) and the queue of unread messages
+(1000).
 
 ## Questions about testing
 
@@ -116,8 +120,12 @@ Fakes for the two ports record calls; each test drives a scenario and asserts on
 port calls and the published state. No sleeps, no threads. See `testing.md`.
 
 **How do you know the tests are any good?**
-I injected four bugs and confirmed each made a test fail. That is a spot check;
-systematic mutation testing and coverage measurement are not done yet.
+Coverage is measured in CI and must stay above 95 % of lines in the three
+libraries. That only shows what runs, not what is checked, so I also injected
+seventeen bugs, one at a time, and took out thirteen later fixes, and confirmed
+that a test fails each time. That is a spot check; systematic mutation testing
+is not done. And the tests had a blind spot all the same, see the next answer
+but one.
 
 **Tell me about a bug you found.**
 Three good ones, all in `docs/testing.md`. AddressSanitizer caught a
@@ -127,6 +135,19 @@ build flagged a range-for over a member of a destroyed temporary
 left a retained `ONLINE` on the broker, because the process exited without
 announcing `OFFLINE`. The lesson in each: the bug was found by a tool or a test
 at a boundary, not by reading the code.
+
+**Tell me about a bug your tests missed.**
+After a restart the fleet manager counted its orders from one again. The
+vehicle still had `fleet-1` as its last order, so it ignored the new `fleet-1`
+as a duplicate. Its state said "order `fleet-1`, at the last node", and the fleet
+manager reported the new task finished. Nothing had moved, and no error was
+reported. Every test had started with a fresh fleet manager and fresh vehicles,
+so none could see it. The fix has three parts (ADR-036): ids that carry the
+start time, a refusal is read before a confirmation, and progress must fit the
+node's name as well as its number. A soak test now restarts the fleet manager
+at random moments and compares what it reports with what the vehicles did. It
+found a second bug at once: a vehicle that was moving during the restart
+was booked at the node it was just passing.
 
 **Walk me through debugging something.**
 In simulation the first leg of the first order took 45 seconds and every later
@@ -174,8 +195,10 @@ has expectations set up front. Fakes keep tests about outcomes, not about the
 exact sequence of calls, so refactoring does not break them.
 
 **What would you add next for testing?**
-Schema conformance against the official JSON schemas, `launch_testing` for the
-lifecycle node, a system test with a real broker, and fuzzing the decoder.
+Unit tests of the adapter's classes against a mocked action server; today only
+the integration tests reach them. A session with a fleet manager from somebody
+else, because both sides here share my reading of the standard. And fuzzing for
+hours with a saved corpus instead of one minute per build.
 
 ## Questions about the ROS 2 adapter
 
@@ -192,7 +215,16 @@ A lifecycle manager can then sequence it after Nav2.
 **Nav2 has no pause. How do you pause?**
 Cancel the goal, keep the target, re-send on resume. A generation counter on
 goals makes the resulting CANCELED result harmless: callbacks from a goal that
-is no longer current are ignored.
+is no longer current are ignored. One case needs care: if the goal request is
+still on its way there is nothing to cancel yet, so the goal is cancelled when
+Nav2's answer to it arrives.
+
+**What if Nav2 dies during a drive?**
+Then no result ever comes. The adapter checks 20 times a second whether the
+action server is there; when it has been gone for five seconds during a drive,
+the drive is reported as failed. (DDS itself can need another 20 seconds to
+notice a process that was killed.) A Nav2 that is there but makes no progress is
+left to Nav2's own progress checker.
 
 **Why not queue messages while offline?**
 State is a snapshot; an old one is worse than none. And an order queued by the
@@ -206,7 +238,8 @@ periodic rule testable with a fake clock (ADR-014).
 ## ROS 2 topics to be able to explain
 
 - **Lifecycle (managed) nodes**: unconfigured -> inactive -> active; why a
-  bridge should connect in `on_configure` and only publish when active.
+  bridge should create everything in `on_configure` and connect only in
+  `on_activate`.
 - **Actions vs services vs topics**: why navigation is an action (long-running,
   feedback, cancellable).
 - **QoS**: reliable vs best-effort, transient-local for latched data; how that
@@ -248,8 +281,8 @@ occurrence counters are restored.
 
 **Why a JSON Lines file and not a database?**
 Appending a line is cheap and a power cut can damage at most the last line,
-which the loader skips and counts. No dependency. The cost: no rotation yet,
-and filtering happens in memory.
+which the loader skips and counts. No dependency. The file is rotated when it
+reaches its size limit. The cost: filtering happens in memory.
 
 **How do faults reach the fleet manager?**
 Raised faults are converted to VDA 5050 errors and given to the order

@@ -159,11 +159,20 @@ must be as conservative as possible.
 
 ## ADR-010: Idempotent message handling
 
-**Decision.** A repeated order (same `orderId` and `orderUpdateId`) and a
-repeated instant action (same `actionId`) are ignored without error.
+**Decision.** A repeated order (same `orderId` and `orderUpdateId`, same
+content) and a repeated instant action (same `actionId`) are ignored without
+error. The same two ids on an order with different content are rejected with
+`orderUpdateError`.
 
 **Why.** MQTT delivery above QoS 0 can duplicate messages, especially around
-reconnects. Processing must be safe to repeat.
+reconnects. Processing must be safe to repeat. A different order under used
+ids is not a repetition but a master control that has lost count. This code
+once ignored that too, and a restarted fleet manager then took the silence
+for consent (ADR-036).
+
+**Cost.** The finished instant actions are remembered to recognise a
+repetition, but only the last 32. One that is repeated after that is carried
+out again.
 
 ---
 
@@ -231,14 +240,19 @@ event into a mutex-protected queue. The node's timer drains it.
 **Why.** Keeps the single-threaded contract of the core (ADR-005) with one
 small, obviously correct critical section, instead of locking the state machine.
 
-**Cost.** Incoming orders wait for the next tick.
+**Cost.** Incoming orders wait for the next tick. The queue is limited (1000
+messages in the adapter, 10,000 in the fleet manager): when the program cannot
+keep up, the oldest message is dropped and a warning is printed. Connection
+events are never dropped.
 
 ---
 
 ## ADR-016: Clean MQTT session, no offline queueing
 
 **Decision.** The client connects with a clean session, and messages published
-while offline are dropped. On reconnect the session sends `ONLINE` and a full state.
+while offline are dropped. Orders, instant actions and fleet commands that the
+broker delivers with the retain flag set, that is, from its store, are not
+carried out. On reconnect the session sends `ONLINE` and a full state.
 
 **Why.** An order that was queued by the broker during an outage would be
 executed late, when the situation in the warehouse may have changed. State is a
@@ -587,3 +601,31 @@ malformed command.
 
 **Cost.** MQTT has no request and response; the client matches by
 `requestId`. Access control is left to the broker.
+
+## ADR-036: Order ids carry the start time, and a refusal is read before a confirmation
+
+**Context.** The fleet manager keeps nothing across a restart; the vehicles
+do remember their last order. Order ids were a counter from one. So the first
+order after a restart had the id of the first order before it. The vehicle
+ignored it as a repetition or refused it as outdated, and the state it kept
+sending ("order `fleet-1`, last node 4") fitted the new order well enough for
+the fleet manager to report the task finished. Nothing had moved.
+
+**Decision.** Three things. The first removes the cause, the other two guard
+against the same confusion from another side, for example a second master
+control on the same broker.
+
+- Order and action ids start with the start time of the fleet manager in
+  milliseconds: `fleet-1795824000000-1`.
+- A state is searched for an error that refuses the order just sent before
+  its ids are taken for a confirmation, and the `orderUpdateId` must be equal,
+  not at least as high.
+- Progress counts only if the name of the node fits its `sequenceId`.
+
+**Why.** Unique ids are what the standard expects of master control. The
+alternative was a counter in a file: a file to lose, to restore from an old
+backup or to share by mistake between two fleet managers.
+
+**Cost.** The ids are long. They depend on the clock: if it is set back
+between two runs by exactly the wrong amount, an id can come up twice. The
+second and third measure then still apply.

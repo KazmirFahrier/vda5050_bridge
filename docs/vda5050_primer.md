@@ -107,8 +107,12 @@ flowchart TD
     E -- yes --> OK1[accept as new order]
     C -- yes --> F{orderUpdateId vs current}
     F -- lower --> R4[reject: orderUpdateError]
-    F -- equal --> IG[ignore: duplicate delivery]
-    F -- higher --> G{first node == end of current base?}
+    F -- equal --> H{same content?}
+    H -- yes --> IG[ignore: duplicate delivery]
+    H -- no --> R6[reject: orderUpdateError]
+    F -- higher --> I{cancelled?}
+    I -- yes --> R7[reject: orderUpdateError]
+    I -- no --> G{first node == end of current base?}
     G -- no --> R5[reject: orderUpdateError]
     G -- yes --> OK2[accept as update: drop old horizon, append]
 ```
@@ -118,7 +122,11 @@ Three things worth understanding here:
 - **Rejection never disturbs the running order.** The vehicle reports an error
   in its state and carries on.
 - **Duplicates are silently ignored.** MQTT can deliver a message more than
-  once, so handling an order must be idempotent.
+  once, so handling an order must be idempotent. A duplicate has the same
+  content. The same two ids on a different order are a mistake of the sender
+  (typically a fleet manager that was restarted and counts from one again).
+  Ignoring that would leave the sender believing its order was accepted, so
+  it is reported.
 - **Stitching.** An update's first node must be the last node of the current
   base, with the same `sequenceId`. That guarantees the two pieces join without
   a gap or an overlap.
