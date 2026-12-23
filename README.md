@@ -122,7 +122,8 @@ vda5050_bridge/
 │   ├── src/sim_vehicle_main.cpp    A VDA 5050 vehicle without a robot
 │   ├── config/demo_roadmap.json
 │   ├── test/fleet_system_test.py   Fleet manager, broker and four vehicles
-│   └── test/fleet_nav2_test.py     Fleet manager driving two Nav2 robots in Gazebo
+│   ├── test/fleet_nav2_test.py     Fleet manager driving two Nav2 robots in Gazebo
+│   └── test/two_robots_launch.py   Gazebo and two Nav2 stacks, for that test
 ├── fault_msgs/                     Messages and services
 ├── fault_manager/                  ament_cmake package: the fault manager node
 │   ├── include/fault_manager/

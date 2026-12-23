@@ -52,6 +52,7 @@ if(ament_cmake_FOUND)
   install(DIRECTORY config DESTINATION share/${PROJECT_NAME})
   install(PROGRAMS test/fleet_system_test.py test/fleet_nav2_test.py
     DESTINATION lib/${PROJECT_NAME})
+  install(FILES test/two_robots_launch.py DESTINATION lib/${PROJECT_NAME})
 
   if(BUILD_TESTING)
     find_package(ament_lint_auto REQUIRED)

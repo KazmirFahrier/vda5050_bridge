@@ -45,9 +45,8 @@ Possible next steps, most valuable first:
 - More than the one test that joins the two halves (two Nav2 robots on
   eight nodes): three or more robots, a map with narrow places, a robot that
   leaves its lane to avoid an obstacle
-- A multi-robot simulation launch of our own with a single clock bridge, so
-  that several Nav2 robots can also be watched in RViz (Nav2's launch file
-  bridges the clock once per robot, which breaks under a visible desktop)
+- A viewing mode for the test with two Nav2 robots, to watch them in RViz.
+  What stood in the way, two bridges for one clock, is gone
 - Keep tasks and the last known state across a restart
 - Handle a vehicle that is online but cannot be placed better than by waiting
   ten seconds: for example, keep its last known surroundings closed
